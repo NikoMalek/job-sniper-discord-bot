@@ -55,7 +55,6 @@ type fakeInteractionSender struct {
 	edits        []*discordgo.WebhookEdit
 	messageEdits []fakeMessageEdit
 	originalID   string
-	originals    int
 }
 
 func (s *fakeInteractionSender) Respond(
@@ -67,6 +66,17 @@ func (s *fakeInteractionSender) Respond(
 	defer s.mu.Unlock()
 	s.responses = append(s.responses, response)
 	return s.err
+}
+
+func (s *fakeInteractionSender) RespondAndCapture(
+	_ context.Context,
+	_ *discordgo.Interaction,
+	response *discordgo.InteractionResponse,
+) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.responses = append(s.responses, response)
+	return s.originalID, s.err
 }
 
 func (s *fakeInteractionSender) Followup(_ context.Context, _ *discordgo.Interaction, content string) error {
@@ -98,18 +108,6 @@ func (s *fakeInteractionSender) EditMessage(
 	return s.err
 }
 
-func (s *fakeInteractionSender) OriginalResponse(
-	_ context.Context, _ *discordgo.Interaction,
-) (*discordgo.Message, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.originals++
-	if s.err != nil {
-		return nil, s.err
-	}
-	return &discordgo.Message{ID: s.originalID}, nil
-}
-
 func (s *fakeInteractionSender) snapshot() ([]*discordgo.InteractionResponse, []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -117,12 +115,12 @@ func (s *fakeInteractionSender) snapshot() ([]*discordgo.InteractionResponse, []
 }
 
 func (s *fakeInteractionSender) snapshotExperimental() (
-	[]*discordgo.InteractionResponse, []*discordgo.WebhookEdit, int,
+	[]*discordgo.InteractionResponse, []*discordgo.WebhookEdit,
 ) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]*discordgo.InteractionResponse(nil), s.responses...),
-		append([]*discordgo.WebhookEdit(nil), s.edits...), s.originals
+		append([]*discordgo.WebhookEdit(nil), s.edits...)
 }
 
 func (s *fakeInteractionSender) messageEditSnapshot() []fakeMessageEdit {
@@ -390,6 +388,44 @@ func TestDeferredMessageUpdateResponse(t *testing.T) {
 	}
 }
 
+func TestInteractionResponseMessageID(t *testing.T) {
+	tests := []struct {
+		name    string
+		body    string
+		want    string
+		wantErr bool
+	}{
+		{
+			name: "callback object",
+			body: `{"interaction":{"id":"1","response_message_id":"42","response_message_ephemeral":true},"resource":{"type":4}}`,
+			want: "42",
+		},
+		{
+			name: "without a created message",
+			body: `{"interaction":{"id":"1","type":5}}`,
+		},
+		{
+			name:    "invalid JSON",
+			body:    `{`,
+			wantErr: true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := interactionResponseMessageID([]byte(test.body))
+			if test.wantErr {
+				if err == nil {
+					t.Fatalf("interactionResponseMessageID() = %q, want an error", got)
+				}
+				return
+			}
+			if err != nil || got != test.want {
+				t.Fatalf("interactionResponseMessageID() = %q, %v, want %q, nil", got, err, test.want)
+			}
+		})
+	}
+}
+
 func TestNewSessionUsesOnlyGuildsIntent(t *testing.T) {
 	session, err := newSession("test-token")
 	if err != nil {
@@ -516,7 +552,7 @@ func TestOnInteractionCreateRoutesExperimentalInteractions(t *testing.T) {
 
 	command := expCommandInteraction(10, 7, "experimental")
 	client.onInteractionCreate(nil, &discordgo.InteractionCreate{Interaction: command})
-	responses, _, _ := sender.snapshotExperimental()
+	responses, _ := sender.snapshotExperimental()
 	if len(responses) != 1 || len(responses[0].Data.Embeds) != 1 ||
 		responses[0].Data.Embeds[0].Title != "🧪 Zona Experimental" {
 		t.Fatalf("experimental responses = %#v", responses)
@@ -528,7 +564,7 @@ func TestOnInteractionCreateRoutesExperimentalInteractions(t *testing.T) {
 	})
 	autocomplete.Type = discordgo.InteractionApplicationCommandAutocomplete
 	client.onInteractionCreate(nil, &discordgo.InteractionCreate{Interaction: autocomplete})
-	responses, _, _ = sender.snapshotExperimental()
+	responses, _ = sender.snapshotExperimental()
 	if len(responses) != 2 || responses[1].Type != discordgo.InteractionApplicationCommandAutocompleteResult {
 		t.Fatalf("autocomplete responses = %#v", responses)
 	}
@@ -547,7 +583,7 @@ func TestOnInteractionCreateRoutesExperimentalInteractions(t *testing.T) {
 	}
 	component := expComponentInteraction(10, 7, "message-1", jobTrackPrefix+"token-1")
 	client.onInteractionCreate(nil, &discordgo.InteractionCreate{Interaction: component})
-	responses, _, _ = sender.snapshotExperimental()
+	responses, _ = sender.snapshotExperimental()
 	if len(responses) != 3 || responses[2].Type != discordgo.InteractionResponseModal ||
 		responses[2].Data.CustomID == "" {
 		t.Fatalf("component responses = %#v", responses)
@@ -556,10 +592,10 @@ func TestOnInteractionCreateRoutesExperimentalInteractions(t *testing.T) {
 	modalCustomID := responses[2].Data.CustomID
 	modal := expModalInteraction(10, 7, modalCustomID, "yes", "Buena oferta")
 	client.onInteractionCreate(nil, &discordgo.InteractionCreate{Interaction: modal})
-	responses, edits, originals := sender.snapshotExperimental()
-	if len(responses) != 4 || len(edits) != 0 || originals != 0 {
-		t.Fatalf("modal sender state = %d responses, %d edits, %d originals",
-			len(responses), len(edits), originals)
+	responses, edits := sender.snapshotExperimental()
+	if len(responses) != 4 || len(edits) != 0 {
+		t.Fatalf("modal sender state = %d responses, %d edits",
+			len(responses), len(edits))
 	}
 	if responses[3].Type != discordgo.InteractionResponseDeferredMessageUpdate {
 		t.Fatalf("modal ack type = %v", responses[3].Type)

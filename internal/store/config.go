@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 )
 
@@ -67,15 +68,16 @@ func (s *Store) MarkSetupMessageSent(ctx context.Context, guildID int64) error {
 	return nil
 }
 
-// IsExperimentalEnabled reports the guild's experimental-mode flag.
+// IsExperimentalEnabled reports the guild's experimental-mode flag. Reading the
+// flag never creates a guild row, so frequent notification checks stay read-only.
 func (s *Store) IsExperimentalEnabled(ctx context.Context, guildID int64) (bool, error) {
-	if err := s.ensureGuild(ctx, guildID); err != nil {
-		return false, err
-	}
 	var value int
 	if err := s.db.QueryRowContext(ctx,
 		"SELECT experimental_enabled FROM guild_configs WHERE guild_id = ?", guildID,
 	).Scan(&value); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
 		return false, fmt.Errorf("read experimental flag: %w", err)
 	}
 	return value != 0, nil
@@ -364,6 +366,13 @@ func (s *Store) RemoveLanguage(ctx context.Context, guildID int64, language stri
 	return s.changed(ctx,
 		"DELETE FROM guild_languages WHERE guild_id = ? AND language = ?",
 		guildID, lowerTerm(language))
+}
+
+// GetGuildLanguages returns the languages configured for a guild and never
+// creates a guild row, so UI language lookups stay read-only.
+func (s *Store) GetGuildLanguages(ctx context.Context, guildID int64) ([]string, error) {
+	return s.strings(ctx,
+		"SELECT language FROM guild_languages WHERE guild_id = ? ORDER BY language", guildID)
 }
 
 // GetPortals returns the guild's enabled portals in alphabetical order.

@@ -6,7 +6,6 @@ import (
 
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/job"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/languages"
-	"github.com/NikoMalek/job-sniper-discord-bot/internal/store"
 	"github.com/bwmarrin/discordgo"
 )
 
@@ -16,7 +15,7 @@ const trackingButtonPrefix = "job_track:"
 // whether a guild is in experimental mode and to store the button token.
 type TrackingStore interface {
 	IsExperimentalEnabled(ctx context.Context, guildID int64) (bool, error)
-	GetGuildConfig(ctx context.Context, guildID int64) (store.GuildMonitorConfig, error)
+	GetGuildLanguages(ctx context.Context, guildID int64) ([]string, error)
 	StoreTrackedJob(
 		ctx context.Context, guildID int64,
 		jobID, source, jobURL, jobTitle, company string,
@@ -42,11 +41,11 @@ func (s *Sender) trackingContext(
 	if s.tracking == nil || guildID == 0 {
 		return true, "spanish", "", nil
 	}
-	config, err := s.tracking.GetGuildConfig(ctx, guildID)
+	configured, err := s.tracking.GetGuildLanguages(ctx, guildID)
 	if err != nil {
 		return false, "", "", fmt.Errorf("read guild languages: %w", err)
 	}
-	language := languages.PreferredUILanguage(config.Languages)
+	language := languages.PreferredUILanguage(configured)
 	token, err := s.tracking.StoreTrackedJob(
 		ctx, guildID, first.ID, first.Source, first.URL, first.Title, first.Company,
 	)

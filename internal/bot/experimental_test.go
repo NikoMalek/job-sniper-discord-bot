@@ -309,9 +309,9 @@ func TestExperimentalStatusAndToggle(t *testing.T) {
 		t.Fatalf("Command(activar) error = %v", err)
 	}
 	_ = result.After(ctx)
-	responses, edits, originals := sender.snapshotExperimental()
-	if len(responses) != 0 || len(edits) != 1 || originals != 0 {
-		t.Fatalf("sender state = %d responses, %d edits, %d originals", len(responses), len(edits), originals)
+	responses, edits := sender.snapshotExperimental()
+	if len(responses) != 0 || len(edits) != 1 {
+		t.Fatalf("sender state = %d responses, %d edits", len(responses), len(edits))
 	}
 	if edits[0].Embeds == nil || (*edits[0].Embeds)[0].Footer == nil {
 		t.Fatalf("edit = %#v, want a footer", edits[0])
@@ -410,7 +410,9 @@ func TestApplicationsEmbedAndPaginator(t *testing.T) {
 	}
 	sender.originalID = "msg-apps"
 
-	result, err := exp.Command(ctx, expCommandInteraction(10, 7, "applications"))
+	interaction := expCommandInteraction(10, 7, "applications")
+	interaction.ChannelID = "channel-1"
+	result, err := exp.Command(ctx, interaction)
 	if err != nil {
 		t.Fatalf("Command(applications) error = %v", err)
 	}
@@ -428,12 +430,11 @@ func TestApplicationsEmbedAndPaginator(t *testing.T) {
 	if len(buttons) != 2 || !buttons[0].Disabled || buttons[1].Disabled {
 		t.Fatalf("paginator buttons = %#v", buttons)
 	}
-	if result.After == nil {
+	if result.RegisterView == nil {
 		t.Fatal("paginator was not registered")
 	}
-	if err := result.After(ctx); err != nil {
-		t.Fatalf("register paginator: %v", err)
-	}
+	client := &Client{sender: sender, experimental: exp}
+	client.applyExperimentalResult(ctx, interaction, result)
 	if exp.getView("msg-apps") == nil {
 		t.Fatal("paginator session was not stored")
 	}
@@ -508,6 +509,7 @@ func TestDebugEmbedAndPaginator(t *testing.T) {
 	}
 	sender.originalID = "msg-debug"
 	interaction := expCommandInteraction(10, 7, "debug")
+	interaction.ChannelID = "channel-1"
 	expSetCommandOptions(interaction, []*discordgo.ApplicationCommandInteractionDataOption{
 		{Name: "source", Type: discordgo.ApplicationCommandOptionString, Value: "LinkedIn"},
 	})
@@ -533,12 +535,11 @@ func TestDebugEmbedAndPaginator(t *testing.T) {
 	if embed.Footer == nil || embed.Footer.Text != "Página 1/2 · 6 registros" {
 		t.Fatalf("footer = %#v", embed.Footer)
 	}
-	if result.After == nil {
+	if result.RegisterView == nil {
 		t.Fatal("debug paginator was not registered")
 	}
-	if err := result.After(ctx); err != nil {
-		t.Fatalf("register paginator: %v", err)
-	}
+	client := &Client{sender: sender, experimental: exp}
+	client.applyExperimentalResult(ctx, interaction, result)
 	edited, err := exp.HandleComponent(
 		ctx, expComponentInteraction(10, 7, "msg-debug", "debug_next"),
 	)

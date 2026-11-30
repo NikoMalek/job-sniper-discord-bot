@@ -8,26 +8,25 @@ import (
 	"time"
 
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/job"
-	"github.com/NikoMalek/job-sniper-discord-bot/internal/store"
 	"github.com/bwmarrin/discordgo"
 )
 
 type stubTrackingStore struct {
-	enabled    bool
-	config     store.GuildMonitorConfig
-	token      string
-	enabledErr error
-	configErr  error
-	tokenErr   error
-	tokenCalls int
+	enabled      bool
+	languages    []string
+	token        string
+	enabledErr   error
+	languagesErr error
+	tokenErr     error
+	tokenCalls   int
 }
 
 func (s *stubTrackingStore) IsExperimentalEnabled(context.Context, int64) (bool, error) {
 	return s.enabled, s.enabledErr
 }
 
-func (s *stubTrackingStore) GetGuildConfig(context.Context, int64) (store.GuildMonitorConfig, error) {
-	return s.config, s.configErr
+func (s *stubTrackingStore) GetGuildLanguages(context.Context, int64) ([]string, error) {
+	return s.languages, s.languagesErr
 }
 
 func (s *stubTrackingStore) StoreTrackedJob(
@@ -80,9 +79,9 @@ func TestSendJobsForGuildExperimentalMode(t *testing.T) {
 		{
 			name: "enabled guild uses stored token",
 			tracking: &stubTrackingStore{
-				enabled: true,
-				config:  store.GuildMonitorConfig{Languages: []string{"english"}},
-				token:   "abc123",
+				enabled:   true,
+				languages: []string{"english"},
+				token:     "abc123",
 			},
 			guildID:        10,
 			wantButton:     true,
@@ -113,9 +112,9 @@ func TestSendJobsForGuildExperimentalMode(t *testing.T) {
 		{
 			name: "explicit disabled mode overrides the guild flag",
 			tracking: &stubTrackingStore{
-				enabled: true,
-				config:  store.GuildMonitorConfig{Languages: []string{"english"}},
-				token:   "ignored",
+				enabled:   true,
+				languages: []string{"english"},
+				token:     "ignored",
 			},
 			guildID:      10,
 			experimental: &no,
@@ -208,8 +207,8 @@ func TestSendJobsForGuildTrackingErrors(t *testing.T) {
 			&stubTrackingStore{enabledErr: errors.New("mode failed")},
 		},
 		{
-			"config lookup",
-			&stubTrackingStore{enabled: true, configErr: errors.New("config failed")},
+			"language lookup",
+			&stubTrackingStore{enabled: true, languagesErr: errors.New("languages failed")},
 		},
 		{
 			"token storage",

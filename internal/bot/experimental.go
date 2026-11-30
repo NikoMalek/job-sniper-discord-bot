@@ -49,6 +49,7 @@ var (
 // It is deliberately narrow so tests can supply an in-memory fake.
 type ExperimentalStore interface {
 	GetGuildConfig(ctx context.Context, guildID int64) (store.GuildMonitorConfig, error)
+	GetGuildLanguages(ctx context.Context, guildID int64) ([]string, error)
 	IsExperimentalEnabled(ctx context.Context, guildID int64) (bool, error)
 	SetExperimentalEnabled(ctx context.Context, guildID int64, enabled bool) error
 	GetExperimentalEnabledGuildIDs(ctx context.Context) ([]int64, error)
@@ -75,12 +76,15 @@ type ExperimentalStore interface {
 
 // CommandResult is a Discord-facing interaction outcome. At most one of Respond,
 // Edit and Defer is normally used; After runs once after the initial response.
+// RegisterView asks the caller to store the paginator session for the message
+// created by Respond, using the message ID Discord returns in that response.
 type CommandResult struct {
-	Respond  *discordgo.InteractionResponse
-	Edit     *discordgo.WebhookEdit
-	Defer    bool
-	Followup string
-	After    func(context.Context) error
+	Respond      *discordgo.InteractionResponse
+	Edit         *discordgo.WebhookEdit
+	Defer        bool
+	Followup     string
+	After        func(context.Context) error
+	RegisterView *viewSession
 }
 
 // ExperimentalOptions configures the experimental-zone handler.
@@ -237,7 +241,7 @@ func (e *Experimental) Command(
 	case "applications":
 		return e.applications(ctx, interaction, guildID, language, data)
 	case "debug":
-		return e.debug(ctx, interaction, guildID, language, optionString(data, "source"))
+		return e.debug(ctx, guildID, language, optionString(data, "source"))
 	default:
 		return nil, fmt.Errorf("unknown experimental command %q", data.Name)
 	}
@@ -371,11 +375,11 @@ func (e *Experimental) language(ctx context.Context, guildID int64) (string, err
 	if guildID == 0 {
 		return "spanish", nil
 	}
-	config, err := e.store.GetGuildConfig(ctx, guildID)
+	configured, err := e.store.GetGuildLanguages(ctx, guildID)
 	if err != nil {
 		return "spanish", fmt.Errorf("read guild language: %w", err)
 	}
-	return languages.PreferredUILanguage(config.Languages), nil
+	return languages.PreferredUILanguage(configured), nil
 }
 
 func (e *Experimental) experimentalStatus(
@@ -498,14 +502,13 @@ func (e *Experimental) applications(
 	if session.Pages > 1 {
 		components = paginationComponents(language, session.Kind, session.Page, session.Pages)
 		result = messageResult(embed, false, components)
-		result.After = e.registerViewAfter(interaction, session)
+		result.RegisterView = session
 	}
 	return result, nil
 }
 
 func (e *Experimental) debug(
 	ctx context.Context,
-	interaction *discordgo.Interaction,
 	guildID int64,
 	language, rawSource string,
 ) (*CommandResult, error) {
@@ -534,31 +537,9 @@ func (e *Experimental) debug(
 	if session.Pages > 1 {
 		components := paginationComponents(language, session.Kind, session.Page, session.Pages)
 		result = messageResult(embed, true, components)
-		result.After = e.registerViewAfter(interaction, session)
+		result.RegisterView = session
 	}
 	return result, nil
-}
-
-func (e *Experimental) registerViewAfter(
-	interaction *discordgo.Interaction, session *viewSession,
-) func(context.Context) error {
-	return func(ctx context.Context) error {
-		if e.messages == nil {
-			return nil
-		}
-		message, err := e.messages.OriginalResponse(ctx, interaction)
-		if err != nil {
-			slog.Warn("Could not register paginator", "error", err)
-			return nil
-		}
-		if message == nil || message.ID == "" {
-			return nil
-		}
-		session.ChannelID = interaction.ChannelID
-		session.MessageID = message.ID
-		e.putView(message.ID, session)
-		return nil
-	}
 }
 
 func (e *Experimental) trackingButton(

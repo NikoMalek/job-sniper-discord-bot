@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -31,13 +32,18 @@ type ApplicationResolver interface {
 // the Discord adapter is supplied by main.
 type InteractionSender interface {
 	Respond(ctx context.Context, interaction *discordgo.Interaction, response *discordgo.InteractionResponse) error
+	// RespondAndCapture answers like Respond and returns the ID of the message
+	// created by the response when Discord reports one.
+	RespondAndCapture(
+		ctx context.Context, interaction *discordgo.Interaction,
+		response *discordgo.InteractionResponse,
+	) (string, error)
 	Followup(ctx context.Context, interaction *discordgo.Interaction, content string) error
 	EditOriginal(ctx context.Context, interaction *discordgo.Interaction, edit *discordgo.WebhookEdit) error
 	EditMessage(
 		ctx context.Context, channelID, messageID string,
 		components []discordgo.MessageComponent,
 	) error
-	OriginalResponse(ctx context.Context, interaction *discordgo.Interaction) (*discordgo.Message, error)
 }
 
 // ClientOptions configures a Discord client.
@@ -505,9 +511,14 @@ func (c *Client) applyExperimentalResult(
 		return
 	}
 	var err error
+	responseMessageID := ""
 	switch {
 	case result.Respond != nil:
-		err = c.sender.Respond(ctx, interaction, result.Respond)
+		if result.RegisterView != nil {
+			responseMessageID, err = c.sender.RespondAndCapture(ctx, interaction, result.Respond)
+		} else {
+			err = c.sender.Respond(ctx, interaction, result.Respond)
+		}
 	case result.Edit != nil:
 		err = c.sender.EditOriginal(ctx, interaction, result.Edit)
 	case result.Defer:
@@ -518,6 +529,11 @@ func (c *Client) applyExperimentalResult(
 			"Could not answer experimental interaction",
 			"interaction_id", interaction.ID, "error", err,
 		)
+	}
+	if result.RegisterView != nil && err == nil && responseMessageID != "" && c.experimental != nil {
+		result.RegisterView.ChannelID = interaction.ChannelID
+		result.RegisterView.MessageID = responseMessageID
+		c.experimental.putView(responseMessageID, result.RegisterView)
 	}
 	if result.Followup != "" {
 		if err := c.sender.Followup(ctx, interaction, result.Followup); err != nil {
@@ -809,6 +825,44 @@ func (s *discordInteractionSender) Respond(
 	return nil
 }
 
+func (s *discordInteractionSender) RespondAndCapture(
+	ctx context.Context, interaction *discordgo.Interaction, response *discordgo.InteractionResponse,
+) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if response.Data != nil && len(response.Data.Files) > 0 {
+		// Multipart callbacks are sent through discordgo, which discards the body.
+		if err := s.session.InteractionRespond(interaction, response); err != nil {
+			return "", fmt.Errorf("interaction respond: %w", err)
+		}
+		return "", nil
+	}
+	endpoint := discordgo.EndpointInteractionResponse(interaction.ID, interaction.Token)
+	body, err := s.session.RequestWithBucketID(
+		"POST", endpoint+"?with_response=true", *response, endpoint, discordgo.WithContext(ctx),
+	)
+	if err != nil {
+		return "", fmt.Errorf("interaction respond: %w", err)
+	}
+	if len(body) == 0 {
+		return "", nil
+	}
+	return interactionResponseMessageID(body)
+}
+
+func interactionResponseMessageID(body []byte) (string, error) {
+	var callback struct {
+		Interaction struct {
+			ResponseMessageID string `json:"response_message_id"`
+		} `json:"interaction"`
+	}
+	if err := json.Unmarshal(body, &callback); err != nil {
+		return "", fmt.Errorf("decode interaction response: %w", err)
+	}
+	return callback.Interaction.ResponseMessageID, nil
+}
+
 func (s *discordInteractionSender) Followup(ctx context.Context, interaction *discordgo.Interaction, content string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -849,21 +903,6 @@ func (s *discordInteractionSender) EditMessage(
 		return fmt.Errorf("edit message components: %w", err)
 	}
 	return nil
-}
-
-func (s *discordInteractionSender) OriginalResponse(
-	ctx context.Context, interaction *discordgo.Interaction,
-) (*discordgo.Message, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	message, err := s.session.InteractionResponse(
-		interaction, discordgo.WithContext(ctx),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("get original response: %w", err)
-	}
-	return message, nil
 }
 
 type discordOnboardingGateway struct {

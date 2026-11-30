@@ -4,7 +4,6 @@ package store
 import (
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"encoding/hex"
 	"fmt"
 	"os"
@@ -24,6 +23,10 @@ const (
 	NotifiedRetentionHours = MaxMaxAgeHours + 1.0
 	// DefaultLocation is the implicit location when none is configured.
 	DefaultLocation = "Worldwide"
+	// ReadPoolSize bounds concurrent SQLite readers. WAL keeps readers from
+	// blocking the single writer, so eight connections cover a burst of guild
+	// interactions without keeping an excessive number of file handles open.
+	ReadPoolSize = 8
 )
 
 // GuildMonitorConfig is the complete configuration used by one guild monitor.
@@ -49,7 +52,7 @@ func (c GuildMonitorConfig) Location() string {
 
 // Store is a context-aware repository backed by SQLite.
 type Store struct {
-	db     *sql.DB
+	db     *database
 	tokens func() (string, error)
 	now    func() time.Time
 }
@@ -63,19 +66,32 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		return nil, fmt.Errorf("create database directory: %w", err)
 	}
 
-	dsn := path + "?_busy_timeout=5000&_foreign_keys=1&_journal_mode=WAL"
-	db, err := sql.Open("sqlite", dsn)
+	// Only the writer switches the file to WAL; the mode persists in the
+	// database header, so reader connections open it without extra locking.
+	writePool, err := openPool(
+		path+"?_busy_timeout=5000&_foreign_keys=1&_journal_mode=WAL", 1, 1,
+	)
 	if err != nil {
-		return nil, fmt.Errorf("open sqlite: %w", err)
+		return nil, err
 	}
-	db.SetMaxOpenConns(1)
-	if err := db.PingContext(ctx); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("ping sqlite: %w", err)
+	if err := writePool.PingContext(ctx); err != nil {
+		writePool.Close()
+		return nil, fmt.Errorf("ping sqlite writer: %w", err)
+	}
+
+	readPool, err := openPool(path+"?_busy_timeout=5000&_foreign_keys=1", ReadPoolSize, ReadPoolSize)
+	if err != nil {
+		writePool.Close()
+		return nil, err
+	}
+	if err := readPool.PingContext(ctx); err != nil {
+		writePool.Close()
+		readPool.Close()
+		return nil, fmt.Errorf("ping sqlite reader: %w", err)
 	}
 
 	store := &Store{
-		db: db,
+		db: &database{read: readPool, write: writePool},
 		tokens: func() (string, error) {
 			buffer := make([]byte, 8)
 			if _, err := rand.Read(buffer); err != nil {
@@ -86,7 +102,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		now: func() time.Time { return time.Now().UTC() },
 	}
 	if err := store.Initialize(ctx); err != nil {
-		db.Close()
+		store.db.Close()
 		return nil, err
 	}
 	return store, nil

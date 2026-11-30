@@ -259,6 +259,10 @@ func (s *fakeStore) GetGuildConfig(context.Context, int64) (store.GuildMonitorCo
 	return config, s.getConfigErr
 }
 
+func (s *fakeStore) GetGuildLanguages(context.Context, int64) ([]string, error) {
+	return append([]string(nil), s.config.Languages...), s.getConfigErr
+}
+
 func (s *fakeStore) CountNotified(context.Context, int64) (int64, error) {
 	return s.notified, s.countErr
 }
