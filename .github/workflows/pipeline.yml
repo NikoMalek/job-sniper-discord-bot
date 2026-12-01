@@ -4,20 +4,18 @@ on:
   pull_request:
     branches: [dev, main]
     paths:
-      - "src/**"
-      - "tests/**"
-      - "requirements*.txt"
-      - "pytest.ini"
+      - "**.go"
+      - "go.mod"
+      - "go.sum"
       - "Dockerfile"
       - ".dockerignore"
       - ".github/workflows/pipeline.yml"
   push:
     branches: [dev, main]
     paths:
-      - "src/**"
-      - "tests/**"
-      - "requirements*.txt"
-      - "pytest.ini"
+      - "**.go"
+      - "go.mod"
+      - "go.sum"
       - "Dockerfile"
       - ".dockerignore"
       - ".github/workflows/pipeline.yml"
@@ -36,14 +34,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-go@v6
         with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: requirements*.txt
+          go-version-file: go.mod
+          cache: true
 
-      - run: pip install -r requirements-dev.txt
-      - run: pytest -q
+      - run: go vet ./...
+      - run: go test -race ./...
 
   docker:
     name: Docker build

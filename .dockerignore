@@ -1,17 +1,42 @@
 .git
 .github
 .env
-.venv
-__pycache__
-*.pyc
-.pytest_cache
-tests
-pytest.ini
-requirements-dev.txt
-fixtures
-data
+.env.*
+*.env
+.vscode
+.idea
+
+# Go build artifacts
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+coverage.*
+*.coverprofile
+
+# Data/runtime
+/data/
 *.db
-site
-worker
+*.sqlite
+*.sqlite3
+
+# Fixtures and docs not needed in image
+fixtures/
+docs/
+site/
+worker/
 *.md
 LICENSE
+
+# Legacy Python artifacts (kept out of image if present locally)
+src/
+tests/
+scripts/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+requirements*.txt
+pytest.ini
