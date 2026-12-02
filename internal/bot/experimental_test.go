@@ -441,17 +441,18 @@ func TestApplicationsEmbedAndPaginator(t *testing.T) {
 
 	next := expComponentInteraction(10, 7, "msg-apps", "applications_next")
 	edited, err := exp.HandleComponent(ctx, next)
-	if err != nil || edited.Edit == nil {
+	if err != nil || edited.Respond == nil ||
+		edited.Respond.Type != discordgo.InteractionResponseUpdateMessage {
 		t.Fatalf("HandleComponent(next) = %#v, %v", edited, err)
 	}
-	pageTwo := (*edited.Edit.Embeds)[0]
+	pageTwo := edited.Respond.Data.Embeds[0]
 	if pageTwo.Footer.Text != "Page 2/2 · 6 records" {
 		t.Errorf("page two footer = %q", pageTwo.Footer.Text)
 	}
 	if !strings.Contains(pageTwo.Description, "Role 1") {
 		t.Errorf("page two description = %q", pageTwo.Description)
 	}
-	nextButtons := buttonsFrom(*edited.Edit.Components)
+	nextButtons := buttonsFrom(edited.Respond.Data.Components)
 	if len(nextButtons) != 2 || nextButtons[1].Disabled == false {
 		t.Fatalf("page two buttons = %#v", nextButtons)
 	}
@@ -543,10 +544,11 @@ func TestDebugEmbedAndPaginator(t *testing.T) {
 	edited, err := exp.HandleComponent(
 		ctx, expComponentInteraction(10, 7, "msg-debug", "debug_next"),
 	)
-	if err != nil || edited.Edit == nil {
+	if err != nil || edited.Respond == nil ||
+		edited.Respond.Type != discordgo.InteractionResponseUpdateMessage {
 		t.Fatalf("HandleComponent(debug_next) = %#v, %v", edited, err)
 	}
-	if footer := (*edited.Edit.Embeds)[0].Footer.Text; footer != "Página 2/2 · 6 registros" {
+	if footer := edited.Respond.Data.Embeds[0].Footer.Text; footer != "Página 2/2 · 6 registros" {
 		t.Errorf("page two footer = %q", footer)
 	}
 }

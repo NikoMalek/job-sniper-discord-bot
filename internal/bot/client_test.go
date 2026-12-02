@@ -607,4 +607,18 @@ func TestOnInteractionCreateRoutesExperimentalInteractions(t *testing.T) {
 	if interaction.Notes == nil || *interaction.Notes != "Buena oferta" {
 		t.Fatalf("notes = %v, want %q", interaction.Notes, "Buena oferta")
 	}
+
+	created.putView("message-pages", &viewSession{
+		ChannelID: "channel-1", MessageID: "message-pages", Kind: "applications",
+		GuildID: 10, Language: "english", ViewerID: 7, TargetID: 7, Pages: 2,
+	})
+	paginator := expComponentInteraction(10, 7, "message-pages", "applications_next")
+	client.onInteractionCreate(nil, &discordgo.InteractionCreate{Interaction: paginator})
+	responses, edits = sender.snapshotExperimental()
+	if len(responses) != 5 || responses[4].Type != discordgo.InteractionResponseUpdateMessage {
+		t.Fatalf("paginator sender state = %d responses, %d edits", len(responses), len(edits))
+	}
+	if len(edits) != 0 {
+		t.Fatalf("paginator edits = %d, want 0", len(edits))
+	}
 }

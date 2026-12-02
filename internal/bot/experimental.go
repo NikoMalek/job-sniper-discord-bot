@@ -74,13 +74,12 @@ type ExperimentalStore interface {
 	) ([]store.DebugReport, error)
 }
 
-// CommandResult is a Discord-facing interaction outcome. At most one of Respond,
-// Edit and Defer is normally used; After runs once after the initial response.
+// CommandResult is a Discord-facing interaction outcome. At most one of Respond
+// and Defer is normally used; After runs once after the initial response.
 // RegisterView asks the caller to store the paginator session for the message
 // created by Respond, using the message ID Discord returns in that response.
 type CommandResult struct {
 	Respond      *discordgo.InteractionResponse
-	Edit         *discordgo.WebhookEdit
 	Defer        bool
 	Followup     string
 	After        func(context.Context) error
@@ -626,9 +625,12 @@ func (e *Experimental) paginatorButton(
 		return nil, err
 	}
 	components := paginationComponents(session.Language, session.Kind, session.Page, session.Pages)
-	return &CommandResult{Edit: &discordgo.WebhookEdit{
-		Embeds:     &[]*discordgo.MessageEmbed{embed},
-		Components: &components,
+	return &CommandResult{Respond: &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseUpdateMessage,
+		Data: &discordgo.InteractionResponseData{
+			Embeds:     []*discordgo.MessageEmbed{embed},
+			Components: components,
+		},
 	}}, nil
 }
 
