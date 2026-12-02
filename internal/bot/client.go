@@ -519,8 +519,6 @@ func (c *Client) applyExperimentalResult(
 		} else {
 			err = c.sender.Respond(ctx, interaction, result.Respond)
 		}
-	case result.Edit != nil:
-		err = c.sender.EditOriginal(ctx, interaction, result.Edit)
 	case result.Defer:
 		err = c.sender.Respond(ctx, interaction, deferredMessageUpdateResponse())
 	}
