@@ -5,18 +5,16 @@ Computrabajo, Get on Board y FirstJob, y publicarlas en un canal de Discord.
 
 ## Requisitos
 
-- Python 3.12 o superior
+- Go 1.27 o superior (o Docker)
 - Una aplicación/bot de Discord con el scope `bot` y `applications.commands`
 - Permisos `View Channel`, `Send Messages`, `Embed Links` y `Use Slash Commands`
 
 ## Desarrollo local
 
 ```powershell
-py -3.12 -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+go mod download
 Copy-Item .env.example .env
-python -m src.main
+go run ./cmd/jobsniper
 ```
 
 Completa `DISCORD_BOT_TOKEN` en `.env`. `DB_PATH` usa `data/jobs.db` por
@@ -26,6 +24,37 @@ Las variables opcionales del proxy (`JOB_PROXY_URL`, `JOB_PROXY_TOKEN` y
 `JOB_PROXY_MODE`) se explican en la sección [Proxy opcional para
 portales](#proxy-opcional-para-portales). Para pruebas locales, usa
 `JOB_PROXY_MODE=off` y deja vacías la URL y el token del proxy.
+
+Para compilar un binario:
+
+```powershell
+go build -o bin/jobsniper.exe ./cmd/jobsniper
+.\bin\jobsniper.exe
+```
+
+## Pruebas
+
+```powershell
+go vet ./...
+go test ./...
+```
+
+En Linux/CI también se ejecuta con detector de carreras:
+
+```bash
+go test -race ./...
+```
+
+## Docker
+
+```powershell
+docker build -t job-sniper-bot .
+docker run --env-file .env -v ${PWD}/data:/app/data job-sniper-bot
+```
+
+La imagen usa un build multi-stage de Go con `CGO_ENABLED=0` y una imagen final
+pequeña. Monta `/app/data` para persistir la base SQLite; `DB_PATH` conserva el
+mismo comportamiento por defecto (`data/jobs.db`).
 
 ## Proxy opcional para portales
 
@@ -140,7 +169,7 @@ Comandos:
   ejemplo, `practica` agrega también `practicante`, `pasante`, `intern`,
   `trainee`, etc.); si eliges **No**, solo se agregan las palabras indicadas.
   Los grupos de alias se pueden editar en
-  `src/data/blacklist_keyword_alias_groups.json`.
+  `internal/data/blacklist_keyword_alias_groups.json`.
 - `/add-language` y `/remove-language`: configura idiomas permitidos,
   por ejemplo `español, inglés`. La lista aparece en `/list-keywords`.
 - `/list-languages`: muestra los idiomas disponibles y los activos.
@@ -238,25 +267,25 @@ en todos los países, y cada portal aporta lo que puede. También se aceptan
 Los datos editables viven en JSON; permite agregar
 países, alias o equivalencias de ciudades:
 
-- `src/data/countries.json`
+- `internal/data/countries.json`
   - `countries`: lista de `{ "code", "name_es", "name_en" }`.
   - `aliases`: pares `"texto que escribe el usuario": "CÓDIGO"`. Se normalizan
     mayúsculas y acentos, así que `"EE.UU."` o `"eeuu"` funcionan igual.
     También existe el código `CAM` (`Centroamérica`), porque FirstJob trata
     Centroamérica como una sola búsqueda regional.
-- `src/data/chiletrabajos_cities.json`
+- `internal/data/chiletrabajos_cities.json`
   - Lista de `{ "name", "bucket", "region", "aliases" }`.
   - `bucket` es el valor que usa ChileTrabajos para esa ciudad.
   - `aliases` agrega equivalencias, por ejemplo `"Viña del Mar"` dentro de
     `Valparaíso`.
-- `src/data/computrabajo_locations.json`
+- `internal/data/computrabajo_locations.json`
   - `default_country`: país usado con `Worldwide`, `Remoto` o ubicaciones no
     reconocidas (`CL` por defecto).
   - `countries`: por código ISO, `label`, `subdomain`, `aliases` y `locations`.
   - Cada `location` tiene `slug` (el segmento exacto que exige el portal),
     `label`, `region`, `city` y `aliases`. El `slug` se usa textualmente:
     `...-en-<slug>`, nunca se genera a partir de texto libre.
-- `src/data/firstjob_locations.json`
+- `internal/data/firstjob_locations.json`
   - `default_country`: país usado con `Worldwide`, `Remoto` o ubicaciones no
     reconocidas (`CL` por defecto).
   - `countries`: por código, `label`, `country_id` (el valor exacto de
@@ -303,8 +332,7 @@ respetar la antigüedad configurada, por lo que el primer ciclo puede tardar alg
 más. Revisa hasta 5 páginas de 30 avisos por keyword; para términos de rol
 normalmente basta la primera. Para ese portal conviene priorizar keywords de rol
 (`backend`, `frontend`, `desarrollador`, `programador`, `fullstack`, `devops`,
-`qa`) antes que términos genéricos como `informatica`. Requiere `tzdata` para
-interpretar las fechas de Chile en Windows.
+`qa`) antes que términos genéricos como `informatica`.
 
 Get on Board se puede activar con `/add-portal` usando `getonbrd`. Usa su API
 pública (`https://www.getonbrd.com/api/v0/`), que no requiere token, y trae la
@@ -326,7 +354,7 @@ Computrabajo se activa con `/add-portal` (`computrabajo`) y cubre los países
 `cl`, `ar`, `mx`, `pe`, `co`, `ec`, `uy`, `ve`, `gt`, `cr`, `pa`, `do`, `sv`,
 `hn`, `ni`, `bo` y `py`. **No admite texto libre para la ubicación**: cada país
 tiene un catálogo de slugs exactos extraídos de sus propios filtros, guardado en
-`src/data/computrabajo_locations.json`.
+`internal/data/computrabajo_locations.json`.
 
 El formato de la URL depende del país:
 
@@ -351,8 +379,8 @@ El formato de la URL depende del país:
 
 Lee hasta 3 páginas por keyword, filtra por la fecha de la tarjeta antes de
 descargar cada aviso y usa el `JobPosting` del detalle para la descripción y la
-empresa. Revisa `MAX_PAGES_PER_KEYWORD` y `MAX_DETAILS_PER_CYCLE` en
-`src/scrapers/computrabajo.py`, y el JSON indicado arriba para agregar países,
+empresa. Revisa `computrabajoMaxPages` y `computrabajoMaxDetails` en
+`internal/scrapers/computrabajo.go`, y el JSON indicado arriba para agregar países,
 regiones, ciudades o alias.
 
 FirstJob se activa con `/add-portal` (`firstjob`) y cubre Chile (CL), Perú
@@ -363,7 +391,7 @@ ubicación y se agrupan en la misma búsqueda regional.
 
 A diferencia de los otros portales, **no usa comunas ni ciudades**: filtra por
 regiones con `country[]` y `region[]`. Los ids exactos viven en
-`src/data/firstjob_locations.json` y se pueden editar sin tocar Python:
+`internal/data/firstjob_locations.json` y se pueden editar sin tocar Go:
 
 - `Santiago, Chile` → `country[]=43&region[]=13` (Región Metropolitana de
   Santiago).
@@ -383,48 +411,64 @@ Las URLs son `https://firstjob.me/ofertas?title=<keyword>&country[]=<id>` (con
 `region[]=<id>` y `page=<n>` cuando aplica). Lee hasta 3 páginas por keyword y
 hasta 25 detalles por ciclo. **FirstJob no publica fecha de publicación**, así
 que no se aplica `max_age`: el control de duplicados se hace por id de aviso
-(`known_job_ids`) y el embed muestra «Fecha no disponible». Para ampliar
+(`knownJobIDs`) y el embed muestra «Fecha no disponible». Para ampliar
 países, regiones o equivalencias, edita el JSON indicado arriba; los límites
-están en `src/scrapers/firstjob.py`.
+están en `internal/scrapers/firstjob.go`.
 
 ### Probar un portal sin Discord
 
-Para probar un scraper en local sin levantar el bot:
+Para probar un scraper en local sin levantar el bot, crea un archivo temporal
+`cmd/scrapetest/main.go` (no lo incluyas en commits) y ejecútalo con `go run`:
 
-```powershell
-@'
-import asyncio
-from src.scrapers.computrabajo import ComputrabajoScraper
+```go
+package main
 
-jobs = asyncio.run(
-    ComputrabajoScraper().fetch_jobs(["python"], "Santiago, Chile", max_age_hours=2)
+import (
+	"context"
+	"fmt"
+
+	"github.com/NikoMalek/job-sniper-discord-bot/internal/scrapers"
 )
-for job in jobs:
-    print(job.published_at, "|", job.company, "|", job.title, "|", job.url)
-print("total:", len(jobs))
-'@ | .\.venv\Scripts\python.exe -
+
+func main() {
+	scraper := scrapers.NewComputrabajoScraper(scrapers.ComputrabajoOptions{})
+
+	jobs, err := scraper.FetchJobs(
+		context.Background(),
+		[]string{"python"},
+		"Santiago, Chile",
+		24,
+		map[string]struct{}{},
+	)
+	if err != nil {
+		panic(err)
+	}
+	for _, job := range jobs {
+		fmt.Println(job.PublishedAt, "|", job.Company, "|", job.Title, "|", job.URL)
+	}
+	fmt.Println("total:", len(jobs))
+}
 ```
 
-Cambia el portal importado (`chiletrabajos`, `linkedin`, `computrabajo`,
-`getonbrd`, `firstjob`), la ubicación, las keywords y la antigüedad según lo
-que quieras revisar. Por ejemplo, para FirstJob:
-
 ```powershell
-@'
-import asyncio
-from src.scrapers.firstjob import FirstJobScraper
-
-jobs = asyncio.run(
-    FirstJobScraper().fetch_jobs(["desarrollador"], "Santiago, Chile")
-)
-for job in jobs:
-    print(job.location, "|", job.company, "|", job.title, "|", job.url)
-print("total:", len(jobs))
-'@ | .\.venv\Scripts\python.exe -
+go run ./cmd/scrapetest
 ```
 
-FirstJob ignora la antigüedad porque el portal no publica fechas.
+Cambia el constructor (`NewChileTrabajosScraper`, `NewLinkedInScraper`,
+`NewComputrabajoScraper`, `NewGetOnBoardScraper` o `NewFirstJobScraper`, cada
+uno con su `...Options{}` vacío), la ubicación, las keywords y la antigüedad en
+horas (cuarto argumento) según lo que quieras revisar. El último argumento son
+los IDs de avisos ya conocidos. FirstJob ignora la antigüedad porque el portal
+no publica fechas.
 
+
+## Historial: de Python a Go
+
+Job Sniper se escribió originalmente en Python y luego se migró a Go, manteniendo
+los mismos comandos, reglas y base de datos. El código en Python se conserva como
+referencia en la rama [`legacy/python`](https://github.com/NikoMalek/job-sniper-discord-bot/tree/legacy/python)
+y en el tag [`v1.0-python`](https://github.com/NikoMalek/job-sniper-discord-bot/tree/v1.0-python).
+La migración buscó aprovechar la concurrencia de Go y distribuir un único binario liviano.
 
 ## Licencia
 Copyright (c) 2026 NikoMalek. Distribuido bajo la licencia AGPL-3.0. Ver [LICENSE](LICENSE).
