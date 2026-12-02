@@ -13,11 +13,11 @@ ENV CGO_ENABLED=0
 RUN go build -trimpath -ldflags="-s -w" -o /out/jobsniper ./cmd/jobsniper
 RUN mkdir -p /out/data
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian12
 
 WORKDIR /app
 COPY --from=build /out/jobsniper /app/jobsniper
-COPY --from=build --chown=nonroot:nonroot /out/data /app/data
+COPY --from=build /out/data /app/data
 
 VOLUME ["/app/data"]
 

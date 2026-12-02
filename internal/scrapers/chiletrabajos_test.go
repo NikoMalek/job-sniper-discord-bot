@@ -101,6 +101,10 @@ func (f *switchingFetcher) CircuitOpen() bool {
 
 func chileNoSleep(context.Context, time.Duration) error { return nil }
 
+// chileFixtureLocation matches the fixed UTC-4 offset Python used when it
+// recorded the fixtures, so replayed dates keep byte-identical output.
+var chileFixtureLocation = time.FixedZone("America/Santiago", -4*60*60)
+
 func newChileFixtureScraper(
 	fetcher httpclient.Fetcher, wallNow *time.Time, cacheNow *time.Time,
 ) *ChileTrabajosScraper {
@@ -110,6 +114,7 @@ func newChileFixtureScraper(
 		CacheClock: func() time.Time { return *cacheNow },
 		Sleep:      chileNoSleep,
 		Random:     func() float64 { return 0.5 },
+		Location:   chileFixtureLocation,
 	})
 }
 
@@ -278,7 +283,7 @@ func TestChileFechaBucket(t *testing.T) {
 }
 
 func TestChilePostedDateAndFormatting(t *testing.T) {
-	naive, ok := chileParsePostedDate("2026-11-22 19:25:34")
+	naive, ok := chileParsePostedDate("2026-11-22 19:25:34", chileFixtureLocation)
 	if !ok {
 		t.Fatal("naive date was rejected")
 	}
@@ -292,12 +297,64 @@ func TestChilePostedDateAndFormatting(t *testing.T) {
 		t.Fatalf("UTC date = %q", got)
 	}
 
-	utc, ok := chileParsePostedDate("2026-11-22T23:25:34Z")
+	utc, ok := chileParsePostedDate("2026-11-22T23:25:34Z", chileFixtureLocation)
 	if !ok || !utc.Equal(naive) {
 		t.Fatalf("UTC date = %s, %v", utc, ok)
 	}
-	if _, ok := chileParsePostedDate("not a date"); ok {
+	if _, ok := chileParsePostedDate("not a date", chileFixtureLocation); ok {
 		t.Fatal("invalid date was accepted")
+	}
+}
+
+func TestChilePostedDateUsesSantiagoDaylightSavingTime(t *testing.T) {
+	location, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatalf("load America/Santiago: %v", err)
+	}
+	tests := []struct {
+		name       string
+		value      string
+		wantOffset int
+		wantUTC    string
+	}{
+		{
+			name:       "january is summer time",
+			value:      "2026-01-15 12:00:00",
+			wantOffset: -3 * 60 * 60,
+			wantUTC:    "2026-01-15T15:00:00Z",
+		},
+		{
+			name:       "july is winter time",
+			value:      "2026-07-15 12:00:00",
+			wantOffset: -4 * 60 * 60,
+			wantUTC:    "2026-07-15T16:00:00Z",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			posted, ok := chileParsePostedDate(test.value, location)
+			if !ok {
+				t.Fatalf("naive date %q was rejected", test.value)
+			}
+			if _, offset := posted.Zone(); offset != test.wantOffset {
+				t.Fatalf("offset = %d, want %d", offset, test.wantOffset)
+			}
+			if got := posted.UTC().Format(time.RFC3339); got != test.wantUTC {
+				t.Fatalf("UTC date = %q, want %q", got, test.wantUTC)
+			}
+		})
+	}
+
+	scraper := NewChileTrabajosScraper(ChileTrabajosOptions{})
+	if scraper.location == nil {
+		t.Fatal("default location is nil")
+	}
+	posted, ok := chileParsePostedDate("2026-01-15 12:00:00", scraper.location)
+	if !ok {
+		t.Fatal("default location rejected a naive date")
+	}
+	if _, offset := posted.Zone(); offset != -3*60*60 {
+		t.Fatalf("default location offset = %d, want -10800", offset)
 	}
 }
 
@@ -367,7 +424,7 @@ func TestChileParseCardsAndDetail(t *testing.T) {
 		t.Fatal("JobPosting detail was not parsed")
 	}
 	card.CompanyLogoURL = ""
-	built, posted, ok := chileJobFromDetail(card, detail, "")
+	built, posted, ok := chileJobFromDetail(card, detail, "", chileFixtureLocation)
 	if !ok {
 		t.Fatal("detail job was rejected")
 	}
@@ -385,7 +442,7 @@ func TestChileParseCardsAndDetail(t *testing.T) {
 
 func naiveDate(t *testing.T) time.Time {
 	t.Helper()
-	posted, ok := chileParsePostedDate("2026-11-22 19:25:34")
+	posted, ok := chileParsePostedDate("2026-11-22 19:25:34", chileFixtureLocation)
 	if !ok {
 		t.Fatal("date helper failed")
 	}
@@ -398,7 +455,7 @@ func TestChileCachesAndDeferredPruning(t *testing.T) {
 		Clock:      func() time.Time { return now },
 		CacheClock: func() time.Time { return now },
 	})
-	posted, ok := chileParsePostedDate("2026-11-22 19:25:34")
+	posted, ok := chileParsePostedDate("2026-11-22 19:25:34", chileFixtureLocation)
 	if !ok {
 		t.Fatal("date helper failed")
 	}

@@ -70,10 +70,10 @@ var (
 	}
 )
 
-// The blank time/tzdata import keeps Chile date handling available without OS
-// zone data. The recorded fixtures were produced by Python's fixed UTC-4
-// fallback, so naive datePosted values keep that offset for fixture parity.
-var chileLocation = time.FixedZone("America/Santiago", -4*60*60)
+// The blank time/tzdata import keeps America/Santiago available without OS zone
+// data. chileFallbackLocation mirrors Python's behavior when zone data is
+// missing and is only used if the real zone cannot be loaded.
+var chileFallbackLocation = time.FixedZone("America/Santiago", -4*60*60)
 
 // ChileTrabajosOptions holds the deterministic dependencies of the scraper.
 type ChileTrabajosOptions struct {
@@ -82,6 +82,10 @@ type ChileTrabajosOptions struct {
 	CacheClock func() time.Time
 	Sleep      func(context.Context, time.Duration) error
 	Random     func() float64
+	// Location interprets naive datePosted values. It defaults to
+	// America/Santiago so daylight saving time is respected; tests inject a
+	// fixed offset to replay fixtures recorded under Python's UTC-4 fallback.
+	Location *time.Location
 }
 
 type chileCityMapping struct {
@@ -189,6 +193,7 @@ type ChileTrabajosScraper struct {
 	cacheClock func() time.Time
 	sleep      func(context.Context, time.Duration) error
 	random     func() float64
+	location   *time.Location
 
 	staticCities chileCityMapping
 
@@ -229,6 +234,18 @@ func NewChileTrabajosScraper(options ChileTrabajosOptions) *ChileTrabajosScraper
 	if random == nil {
 		random = rand.Float64
 	}
+	location := options.Location
+	if location == nil {
+		loaded, err := time.LoadLocation("America/Santiago")
+		if err != nil {
+			slog.Warn(
+				"America/Santiago timezone is unavailable; using a fixed UTC-4 offset",
+				"error", err,
+			)
+			loaded = chileFallbackLocation
+		}
+		location = loaded
+	}
 
 	static := newChileCityMapping()
 	catalog, err := data.Load(context.Background())
@@ -249,6 +266,7 @@ func NewChileTrabajosScraper(options ChileTrabajosOptions) *ChileTrabajosScraper
 		cacheClock:   cacheClock,
 		sleep:        sleeper,
 		random:       random,
+		location:     location,
 		staticCities: static,
 		detailCache:  make(map[string]chileDetailEntry),
 		searchCache:  make(map[chileContext]chileCachedSearch),
@@ -436,7 +454,7 @@ func (s *ChileTrabajosScraper) FetchJobs(
 			continue
 		}
 		detailed, posted, ok := chileJobFromDetail(
-			cardJob, detail, chileDetailLogoURL(response.Text()),
+			cardJob, detail, chileDetailLogoURL(response.Text()), s.location,
 		)
 		if !ok {
 			slog.Warn("ChileTrabajos job has no parseable date; skipping", "job", id)
@@ -1309,7 +1327,10 @@ func chileParseDetail(raw string) map[string]any {
 	return result
 }
 
-func chileParsePostedDate(value any) (time.Time, bool) {
+func chileParsePostedDate(value any, location *time.Location) (time.Time, bool) {
+	if location == nil {
+		location = chileFallbackLocation
+	}
 	text := strings.TrimSpace(chileString(value))
 	if text == "" {
 		return time.Time{}, false
@@ -1331,7 +1352,7 @@ func chileParsePostedDate(value any) (time.Time, bool) {
 		"2006-01-02T15:04:05.999999999",
 		"2006-01-02",
 	} {
-		if parsed, err := time.ParseInLocation(layout, text, chileLocation); err == nil {
+		if parsed, err := time.ParseInLocation(layout, text, location); err == nil {
 			return parsed, true
 		}
 	}
@@ -1347,9 +1368,9 @@ func chileFormatPublished(value time.Time) string {
 }
 
 func chileJobFromDetail(
-	card job.Job, detail map[string]any, logoURL string,
+	card job.Job, detail map[string]any, logoURL string, dateLocation *time.Location,
 ) (job.Job, time.Time, bool) {
-	posted, ok := chileParsePostedDate(detail["datePosted"])
+	posted, ok := chileParsePostedDate(detail["datePosted"], dateLocation)
 	if !ok {
 		return job.Job{}, time.Time{}, false
 	}

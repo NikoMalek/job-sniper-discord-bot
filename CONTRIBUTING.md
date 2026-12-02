@@ -26,13 +26,13 @@ En local usa `JOB_PROXY_MODE=off` y deja vacías `JOB_PROXY_URL` y
 ## Flujo de ramas
 
 - `main`: producción. Está protegida; no se trabaja directamente sobre ella.
-- `develop`: integración y pruebas antes de publicar.
+- `dev`: integración y pruebas antes de publicar.
 
-Crea tu rama desde `develop`:
+Crea tu rama desde `dev`:
 
 ```powershell
-git checkout develop
-git pull origin develop
+git checkout dev
+git pull origin dev
 git checkout -b feature/nombre-del-cambio   # o fix/nombre-del-cambio
 ```
 
@@ -44,9 +44,9 @@ git commit -m "feat: describe el cambio"
 git push -u origin feature/nombre-del-cambio
 ```
 
-Abre un Pull Request hacia `develop`. Las correcciones urgentes de producción
+Abre un Pull Request hacia `dev`. Las correcciones urgentes de producción
 (`hotfix/...`) salen desde `main` y van con PR a `main`; el mantenedor se
-encarga de llevarlas también a `develop`.
+encarga de llevarlas también a `dev`.
 
 ## Validar tu cambio
 
