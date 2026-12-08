@@ -211,12 +211,18 @@ func DefaultRegistry() *Registry {
 			ProxyMode:  LinkedInProxyMode,
 			ProxyHosts: LinkedInProxyHosts(),
 		})
+		trabajandoClient := httpclient.NewClient(httpclient.Options{
+			Source:     TrabajandoSource,
+			ProxyMode:  TrabajandoProxyMode,
+			ProxyHosts: []string{TrabajandoProxyHost},
+		})
 		defaultRegistry = NewRegistry(
 			NewGetOnBoardScraper(GetOnBoardOptions{Fetcher: boardClient}),
 			NewChileTrabajosScraper(ChileTrabajosOptions{Fetcher: chileClient}),
 			NewComputrabajoScraper(ComputrabajoOptions{Fetcher: computrabajoClient}),
 			NewFirstJobScraper(FirstJobOptions{Fetcher: firstJobClient}),
 			NewLinkedInScraper(LinkedInOptions{Fetcher: linkedInClient}),
+			NewTrabajandoScraper(TrabajandoOptions{Fetcher: trabajandoClient}),
 		)
 	})
 	return defaultRegistry

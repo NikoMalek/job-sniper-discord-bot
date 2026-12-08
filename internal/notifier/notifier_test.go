@@ -75,6 +75,7 @@ func TestBuildJobsEmbedSourceStyles(t *testing.T) {
 		{"Computrabajo", computrabajoColor, computrabajoIcon},
 		{"Get on Board", getOnBoardColor, getOnBoardIcon},
 		{"FirstJob", firstJobColor, firstJobIcon},
+		{"Trabajando.com", trabajandoColor, trabajandoIcon},
 		{"Desconocido", blurpleColor, ""},
 	}
 	for _, test := range tests {

@@ -50,6 +50,9 @@ func TestLoadEmbeddedCatalogs(t *testing.T) {
 	if got := catalog.FirstJob().DefaultCountry; got != "CL" {
 		t.Errorf("FirstJob().DefaultCountry = %q, want CL", got)
 	}
+	if got := len(catalog.Trabajando().Regions); got != 16 {
+		t.Errorf("len(Trabajando().Regions) = %d, want 16", got)
+	}
 	if len(catalog.KeywordAliases()) == 0 {
 		t.Error("KeywordAliases() is empty")
 	}
@@ -192,6 +195,44 @@ func TestParseFirstJobValidation(t *testing.T) {
 			_, err := parseFirstJobCatalog([]byte(tt.raw))
 			if err == nil || err.Error() != tt.wantErr {
 				t.Fatalf("parseFirstJobCatalog() error = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestParseTrabajandoValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		raw     string
+		wantErr string
+	}{
+		{
+			name:    "empty regions",
+			raw:     `{"regions":[]}`,
+			wantErr: "trabajando_locations.json: regions list is empty",
+		},
+		{
+			name:    "empty region id",
+			raw:     `{"regions":[{"id":" ","label":"Metropolitana"}]}`,
+			wantErr: "trabajando_locations.json: invalid region id: \"\"",
+		},
+		{
+			name:    "duplicate region id",
+			raw:     `{"regions":[{"id":"1","label":"A"},{"id":"1","label":"B"}]}`,
+			wantErr: "trabajando_locations.json: duplicate region id: \"1\"",
+		},
+		{
+			name:    "empty label",
+			raw:     `{"regions":[{"id":"1","label":"  "}]}`,
+			wantErr: "trabajando_locations.json: empty label for region id \"1\"",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := parseTrabajandoCatalog([]byte(tt.raw))
+			if err == nil || err.Error() != tt.wantErr {
+				t.Fatalf("parseTrabajandoCatalog() error = %v, want %q", err, tt.wantErr)
 			}
 		})
 	}

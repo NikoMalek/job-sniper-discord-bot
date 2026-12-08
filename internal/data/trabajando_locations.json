@@ -1,0 +1,257 @@
+{
+  "regions": [
+    {
+      "id": "473",
+      "label": "Arica y Parinacota",
+      "aliases": [
+        "R. Arica y Parinacota",
+        "Región de Arica y Parinacota",
+        "Arica",
+        "Putre"
+      ]
+    },
+    {
+      "id": "2",
+      "label": "Tarapacá",
+      "aliases": [
+        "R. Tarapacá",
+        "Región de Tarapacá",
+        "Iquique",
+        "Alto Hospicio",
+        "Pozo Almonte"
+      ]
+    },
+    {
+      "id": "3",
+      "label": "Antofagasta",
+      "aliases": [
+        "R. Antofagasta",
+        "Región de Antofagasta",
+        "Calama",
+        "Tocopilla",
+        "Mejillones"
+      ]
+    },
+    {
+      "id": "4",
+      "label": "Atacama",
+      "aliases": [
+        "R. Atacama",
+        "Región de Atacama",
+        "Copiapó",
+        "Vallenar",
+        "Chañaral",
+        "Caldera"
+      ]
+    },
+    {
+      "id": "5",
+      "label": "Coquimbo",
+      "aliases": [
+        "R. Coquimbo",
+        "Región de Coquimbo",
+        "La Serena",
+        "Ovalle",
+        "Illapel"
+      ]
+    },
+    {
+      "id": "6",
+      "label": "Valparaíso",
+      "aliases": [
+        "R. Valparaíso",
+        "Región de Valparaíso",
+        "Viña del Mar",
+        "Quilpué",
+        "Villa Alemana",
+        "Concón",
+        "Quillota",
+        "San Antonio",
+        "Los Andes",
+        "San Felipe",
+        "La Ligua",
+        "Hanga Roa"
+      ]
+    },
+    {
+      "id": "1",
+      "label": "Región Metropolitana de Santiago",
+      "aliases": [
+        "R. Metropolitana de Santiago",
+        "Metropolitana de Santiago",
+        "Región Metropolitana",
+        "Metropolitana",
+        "RM",
+        "Santiago",
+        "Santiago de Chile",
+        "Providencia",
+        "Las Condes",
+        "Ñuñoa",
+        "Vitacura",
+        "La Reina",
+        "Peñalolén",
+        "Maipú",
+        "La Florida",
+        "Lo Barnechea",
+        "Macul",
+        "San Miguel",
+        "Independencia",
+        "Estación Central",
+        "Quinta Normal",
+        "Recoleta",
+        "Puente Alto",
+        "San Bernardo",
+        "Colina",
+        "Melipilla",
+        "Talagante",
+        "Pudahuel",
+        "Huechuraba",
+        "Quilicura",
+        "Renca",
+        "Cerrillos",
+        "San Joaquín",
+        "Conchalí",
+        "Lo Espejo",
+        "El Bosque",
+        "La Cisterna",
+        "La Granja",
+        "San Ramón",
+        "Lo Prado",
+        "Cerro Navia",
+        "Pedro Aguirre Cerda",
+        "Padre Hurtado",
+        "Peñaflor",
+        "Buin",
+        "Paine",
+        "Lampa"
+      ]
+    },
+    {
+      "id": "7",
+      "label": "O'Higgins",
+      "aliases": [
+        "R. Lib. Gral. Bdo. O'Higgins",
+        "Región de O'Higgins",
+        "Libertador General Bernardo O'Higgins",
+        "Rancagua",
+        "San Fernando",
+        "Pichilemu",
+        "Machalí",
+        "Rengo",
+        "Santa Cruz"
+      ]
+    },
+    {
+      "id": "8",
+      "label": "Maule",
+      "aliases": [
+        "R. Maule",
+        "Región del Maule",
+        "Talca",
+        "Curicó",
+        "Linares",
+        "Cauquenes",
+        "Constitución"
+      ]
+    },
+    {
+      "id": "556",
+      "label": "Ñuble",
+      "aliases": [
+        "R. Ñuble",
+        "Región de Ñuble",
+        "Chillán",
+        "San Carlos",
+        "Bulnes",
+        "Quirihue"
+      ]
+    },
+    {
+      "id": "9",
+      "label": "Biobío",
+      "aliases": [
+        "R. Biobío",
+        "Región del Biobío",
+        "Concepción",
+        "Talcahuano",
+        "Los Ángeles",
+        "Coronel",
+        "San Pedro de la Paz",
+        "Chiguayante",
+        "Hualpén",
+        "Lebu",
+        "Tomé",
+        "Lota"
+      ]
+    },
+    {
+      "id": "10",
+      "label": "La Araucanía",
+      "aliases": [
+        "R. La Araucanía",
+        "Región de La Araucanía",
+        "Araucanía",
+        "Temuco",
+        "Angol",
+        "Padre Las Casas",
+        "Villarrica",
+        "Pucón",
+        "Lautaro",
+        "Victoria"
+      ]
+    },
+    {
+      "id": "472",
+      "label": "Los Ríos",
+      "aliases": [
+        "R. Los Ríos",
+        "Región de Los Ríos",
+        "Valdivia",
+        "La Unión",
+        "Río Bueno",
+        "Panguipulli"
+      ]
+    },
+    {
+      "id": "11",
+      "label": "Los Lagos",
+      "aliases": [
+        "R. Los Lagos",
+        "Región de Los Lagos",
+        "Puerto Montt",
+        "Osorno",
+        "Puerto Varas",
+        "Castro",
+        "Ancud",
+        "Quellón",
+        "Chaitén"
+      ]
+    },
+    {
+      "id": "12",
+      "label": "Aysén",
+      "aliases": [
+        "R. Aysén",
+        "Región de Aysén",
+        "Aisén",
+        "Coyhaique",
+        "Puerto Aysén",
+        "Chile Chico",
+        "Cochrane"
+      ]
+    },
+    {
+      "id": "13",
+      "label": "Magallanes y Antártica Chilena",
+      "aliases": [
+        "R. Magallanes y Antártica Chilena",
+        "Región de Magallanes",
+        "Magallanes",
+        "Punta Arenas",
+        "Puerto Natales",
+        "Porvenir",
+        "Puerto Williams"
+      ]
+    }
+  ]
+}
