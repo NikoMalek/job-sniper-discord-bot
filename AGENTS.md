@@ -29,9 +29,10 @@ SQLite. Memoria del diseño: ver [docs/arquitectura.md](docs/arquitectura.md).
 | `internal/monitor/` | Bucle por intervalo: recorre servidores, lanza portales, filtra y entrega avisos (`monitor.go`, `delivery.go`) |
 | `internal/store/` | SQLite (`modernc.org/sqlite`): esquema y migraciones (`schema.go`), configuración por servidor, avisos notificados y tracking experimental |
 | `internal/data/` | Catálogos JSON embebidos (`//go:embed *.json`) + loaders/validadores en Go. Ver [docs/portales-y-datos.md](docs/portales-y-datos.md) |
-| `internal/httpclient/` | Cliente HTTP compartido de los scrapers, con proxy opcional hacia el Worker (`JOB_PROXY_*`) |
+| `internal/httpclient/` | Cliente HTTP compartido de los scrapers, con proxy principal hacia el Worker (`JOB_PROXY_*`) y proxy de respaldo (`FALLBACK_PROXY_*`, ver `requestTargets`) |
 | `internal/locations/`, `internal/matching/`, `internal/languages/`, `internal/dedupe/`, `internal/notifier/`, `internal/job/`, `internal/config/` | Parseo de ubicaciones, matching de palabras clave/idioma, detección de idioma, deduplicación por ciclo, envío a Discord, modelo `job.Job`, configuración y logging |
 | `worker/job-sniper-proxy.js` | Proxy de salida para Cloudflare Workers (no es parte del binario Go) |
+| `proxy/` | Proxy HTTP de respaldo en Go para Vercel (`proxy/api/index.go`, módulo aparte `jobsniper-proxy` en `proxy/go.mod`); no es parte del binario Go |
 | `site/` | Sitio público en Astro (`site/package.json`); no participa en el build de Go ni en Docker |
 | `.github/workflows/pipeline.yml` | CI: `go vet`, `go test -race`, build Docker y deploy a Dokploy |
 
@@ -53,8 +54,9 @@ Variables de entorno (ver `.env.example` y `internal/config/config.go` / `intern
 | `DB_PATH` | `data/jobs.db` | Acepta `~` / `~/...`; el directorio se crea solo |
 | `CHECK_INTERVAL_MINUTES` | `5` | Número positivo (puede ser decimal) |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARN`/`WARNING`, `ERROR`; valor desconocido → `INFO` |
-| `JOB_PROXY_URL` / `JOB_PROXY_TOKEN` | vacíos | Solo si se despliega el Worker; en local déjalos vacíos |
+| `JOB_PROXY_URL` / `JOB_PROXY_TOKEN` | vacíos | Solo si se despliega el Worker de Cloudflare; en local déjalos vacíos |
 | `JOB_PROXY_MODE` | `off` en `.env.example` | `off`, `fallback`, `always` o vacío = automático por portal. En local: `off` |
+| `FALLBACK_PROXY_URL` / `FALLBACK_PROXY_TOKEN` | vacíos | Solo si se despliega el proxy de respaldo en Vercel (`proxy/`); en local déjalos vacíos |
 
 Validación antes de abrir un PR (también corre en CI):
 
@@ -82,11 +84,11 @@ docker run --env-file .env -v "$PWD/data:/app/data" job-sniper-bot
 - **Textos visibles para el usuario del bot: en español.**
 - **Catálogos editables**: países, ciudades, regiones y alias viven en JSON en `internal/data/`; no hardcodear slugs de ubicación en Go (especialmente Computrabajo, que exige el `slug` exacto del catálogo). Cada cambio debe pasar `go test ./internal/data/...` y arrancar el bot (la carga valida referencias).
 - **Límites por portal**: respetar páginas/detalles máximos de cada scraper para no sobrecargar el portal ni disparar rate limits (p. ej. LinkedIn devuelve `429` y el ciclo se omite).
-- **Proxy**: solo se proxian los hosts declarados en `PROXY_HOSTS` de cada scraper; si se agrega un portal/host nuevo, agregarlo también a `ALLOWED_HOSTS` en `worker/job-sniper-proxy.js`. ChileTrabajos usa `always` por defecto; el resto, `fallback`.
+- **Proxy**: hay dos capas. El principal es el Worker de Cloudflare (`JOB_PROXY_*`, `worker/job-sniper-proxy.js`) y el respaldo es la función Go en `proxy/api/index.go` (`FALLBACK_PROXY_*`): Computrabajo va directo por el respaldo si está configurado y el resto lo usa como último recurso (ver `requestTargets` en `internal/httpclient/httpclient.go`). Solo se proxian los hosts declarados en `PROXY_HOSTS` de cada scraper; si se agrega un portal/host nuevo, agregarlo también a `ALLOWED_HOSTS` en ambas implementaciones (Worker y `proxy/api/index.go`). ChileTrabajos usa `always` por defecto en el proxy principal; el resto, `fallback`.
 
 ## Guardas (no hacer)
 
-- No subir `.env`, tokens de Discord ni `JOB_PROXY_TOKEN` (`.env*` está en `.gitignore`, salvo `.env.example`).
+- No subir `.env`, tokens de Discord ni `JOB_PROXY_TOKEN`/`FALLBACK_PROXY_TOKEN` (ni el `PROXY_SECRET` del proxy de Vercel) (`.env*` está en `.gitignore`, salvo `.env.example`).
 - No commitear `bin/`, `data/*.db` ni binarios `*.exe`.
 - No dejar `cmd/scrapetest/` en commits: es una herramienta temporal local para probar un scraper sin Discord (ver README).
 - No usar `README.md` como única fuente para cambiar el comportamiento interno: si cambia un portal, un comando o una variable, actualizar README y `docs/` en el mismo PR.
@@ -105,7 +107,7 @@ docker run --env-file .env -v "$PWD/data:/app/data" job-sniper-bot
 - [CONTRIBUTING.md](CONTRIBUTING.md) — flujo de ramas, validación y aportes frecuentes.
 - [docs/arquitectura.md](docs/arquitectura.md) — componentes, flujo de datos, esquema SQLite y zona experimental.
 - [docs/desarrollo.md](docs/desarrollo.md) — entorno local, comandos, pruebas y depuración.
-- [docs/despliegue-y-operacion.md](docs/despliegue-y-operacion.md) — Docker, CI/Dokploy, proxy de Cloudflare y troubleshooting.
+- [docs/despliegue-y-operacion.md](docs/despliegue-y-operacion.md) — Docker, CI/Dokploy, proxies (Cloudflare y Vercel) y troubleshooting.
 - [docs/portales-y-datos.md](docs/portales-y-datos.md) — referencia de portales, límites, catálogos JSON y checklist de portal nuevo.
 - `.opencode/skills/job-sniper-scrapers/SKILL.md` — procedimiento para agregar/modificar un portal.
 - `.opencode/skills/job-sniper-datos-ubicaciones/SKILL.md` — procedimiento para editar los JSON de países/ciudades/alias.

@@ -15,8 +15,7 @@ go run ./cmd/jobsniper
 ```
 
 En local se recomienda el valor de `.env.example`: `JOB_PROXY_MODE=off` y
-`JOB_PROXY_URL`/`JOB_PROXY_TOKEN` vacíos, para que las pruebas nunca pasen por el
-Worker de Cloudflare. El comportamiento en despliegue (modo vacío = automático por
+`JOB_PROXY_URL`/`JOB_PROXY_TOKEN`/`FALLBACK_PROXY_URL`/`FALLBACK_PROXY_TOKEN` vacíos, para que las pruebas nunca pasen por ningún proxy. El comportamiento en despliegue (modo vacío = automático por
 portal) se explica en [despliegue-y-operacion.md](despliegue-y-operacion.md).
 
 Para compilar un binario:

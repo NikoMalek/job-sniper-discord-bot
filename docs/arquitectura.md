@@ -1,8 +1,7 @@
 # Arquitectura
 
 Job Sniper es un único binario Go (`cmd/jobsniper`) más dos piezas auxiliares que
-no forman parte del binario: el proxy de Cloudflare en `worker/job-sniper-proxy.js`
-y el sitio público en `site/` (Astro). Este documento describe el flujo interno;
+no forman parte del binario: los proxies externos (`worker/job-sniper-proxy.js` en Cloudflare y `proxy/api/index.go` en Vercel) y el sitio público en `site/` (Astro). Este documento describe el flujo interno;
 el uso como usuario está en [README.md](../README.md).
 
 ## Flujo de arranque
@@ -50,7 +49,7 @@ Notas por portal que afectan al flujo:
 | `internal/languages` | Catálogo de idiomas soportados y sus etiquetas para comandos. |
 | `internal/dedupe` | Deduplicación de vacantes entre portales dentro de un ciclo. |
 | `internal/notifier` | Envío de embeds a Discord, logos de empresa y registro de tracking. |
-| `internal/httpclient` | Cliente HTTP de los scrapers con aplicación del proxy (`off`/`fallback`/`always` por portal según `JOB_PROXY_MODE`). |
+| `internal/httpclient` | Cliente HTTP de los scrapers con aplicación de los proxies: principal por Worker (`off`/`fallback`/`always` según `JOB_PROXY_MODE`) y respaldo Vercel (`FALLBACK_PROXY_*`), con precedencia especial para Computrabajo en `requestTargets`. Ver [despliegue-y-operacion.md](despliegue-y-operacion.md). |
 | `internal/job` | Modelo normalizado `Job` compartido por scrapers, matching y entrega. |
 | `internal/config` | Carga de variables de entorno y logging estructurado (`log/slog`). |
 

@@ -29,7 +29,7 @@ Referencia general: `docs/portales-y-datos.md` y `AGENTS.md`. El uso como usuari
    - `FetchJobs(ctx, keywords, location, maxAgeHours, knownJobIDs)` devolviendo `[]job.Job` normalizados. Si el portal no publica fecha, ignorar `maxAgeHours` y deduplicar por `knownJobIDs` (patrón FirstJob) — y decirlo en la documentación.
 2. Registrarlo en `DefaultRegistry()` (`internal/scrapers/scrapers.go`): crear su `httpclient.NewClient(httpclient.Options{Source, ProxyMode, ProxyHosts})` y agregarlo a `NewRegistry(...)`.
 3. Si necesita catálogo de ubicaciones: ver la skill `job-sniper-datos-ubicaciones`.
-4. Agregar los hosts a `DEFAULT_ALLOWED_HOSTS` en `worker/job-sniper-proxy.js` (misma lista que usa el Worker por defecto).
+4. Agregar los hosts a `DEFAULT_ALLOWED_HOSTS` en `worker/job-sniper-proxy.js` y a `defaultAllowedHosts` en `proxy/api/index.go` (la misma lista por defecto en ambas implementaciones; cada una acepta además `ALLOWED_HOSTS` por entorno).
 5. Replicar el registro en los demás lugares que nombre el `grep` del paso 3 de contexto: textos/ayudas en `internal/bot/` si nombran portales, defaults en `internal/store/` si aplica, y `site/` solo si se publicita el portal.
 6. Tests: crear `internal/scrapers/<portal>_test.go` junto al scraper (reusa patrones de los otros `*_test.go` y, si hay fixtures HTTP, `internal/httpclient/replay.go`).
 7. Documentar en `README.md` (cobertura, filtros, limitaciones) y en la tabla de `docs/portales-y-datos.md`.
@@ -39,7 +39,7 @@ Referencia general: `docs/portales-y-datos.md` y `AGENTS.md`. El uso como usuari
 1. Identificar si el cambio es de cobertura (`BaseScraper`/`CoveredCountries`/`Covers`/`Plan`), de límites (constantes `*MaxPages`/`*MaxDetails`), de fechas/`max_age`, de URL/params o de proxy (`ProxyMode`/`ProxyHosts`).
 2. Mantener el contrato: no cambiar la firma de `FetchJobs` ni el slug de un portal ya en producción (el slug vive en `guild_portals.source` en BDs existentes).
 3. Si cambia la cobertura, verificar que `pauseReason`/`Plan` sigan produciendo un texto claro (patrón en `BaseScraper.PauseReason`) y actualizar tests.
-4. Si cambia un host, actualizar también `ProxyHosts`, `worker/job-sniper-proxy.js` y la doc.
+4. Si cambia un host, actualizar también `ProxyHosts`, `worker/job-sniper-proxy.js`, `proxy/api/index.go` y la doc.
 
 ## Probar sin Discord (obligatorio)
 
