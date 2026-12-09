@@ -1,7 +1,7 @@
 # Job Sniper Discord Bot
 
 Bot multi-servidor para detectar vacantes recientes de LinkedIn, ChileTrabajos,
-Computrabajo, Get on Board y FirstJob, y publicarlas en un canal de Discord.
+Computrabajo, Get on Board, FirstJob y Trabajando.com, y publicarlas en un canal de Discord.
 
 ## Requisitos
 
@@ -77,12 +77,14 @@ El comportamiento actual es:
   fallback.
 - **FirstJob**: igual que LinkedIn y Computrabajo, intenta directo y usa el
   Worker como fallback.
+- **Trabajando.com**: igual que LinkedIn, intenta directo y usa el Worker como
+  fallback.
 
 El Worker solo reenvía peticiones `GET` hacia los hosts permitidos y requiere
 un token compartido con el bot. `ALLOWED_HOSTS` acepta hosts exactos y
 comodines de subdominio como `*.computrabajo.com`, que cubre todos los países
-del portal. Para FirstJob se permiten `firstjob.me` y `www.firstjob.me`, y para
-Get on Board `www.getonbrd.com`.
+del portal. Para FirstJob se permiten `firstjob.me` y `www.firstjob.me`, para
+Get on Board `www.getonbrd.com` y para Trabajando.com `www.trabajando.cl`.
 
 ### Modos
 
@@ -100,6 +102,7 @@ Get on Board `www.getonbrd.com`.
 | Computrabajo | `fallback` |
 | Get on Board | `fallback` |
 | FirstJob | `fallback` |
+| Trabajando.com | `fallback` |
 
 Solo se proxean los hosts permitidos por cada scraper (`PROXY_HOSTS`) y el
 Worker valida además su lista `ALLOWED_HOSTS`. Si el Worker no está
@@ -174,7 +177,8 @@ Comandos:
   por ejemplo `español, inglés`. La lista aparece en `/list-keywords`.
 - `/list-languages`: muestra los idiomas disponibles y los activos.
 - `/add-portal` y `/remove-portal`: activa o desactiva portales de empleo
-  (`linkedin`, `chiletrabajos`, `computrabajo`, `getonbrd`, `firstjob`).
+  (`linkedin`, `chiletrabajos`, `computrabajo`, `getonbrd`, `firstjob`,
+  `trabajandocom`).
   Cada servidor debe conservar al menos uno activo. `/add-portal` ofrece todos
   los portales disponibles y rechaza uno incompatible con las ubicaciones
   actuales, explicando cómo corregirlo. `/remove-portal` solo ofrece los
@@ -297,6 +301,11 @@ países, alias o equivalencias de ciudades:
   - `CAM` no tiene regiones: sus países se documentan en `countries_covered` y
     sus códigos ISO en `country_codes_covered`. Esos países también se pueden
     usar como ubicación y se agrupan en la misma búsqueda `country[]=cam`.
+- `internal/data/trabajando_locations.json`
+  - `regions`: lista de `{ "id", "label", "aliases" }` con los IDs exactos de
+    las 16 regiones de Chile aceptados por el parámetro `region` de
+    Trabajando.cl, junto con alias de ciudades y comunas que se resuelven a su
+    región correspondiente.
 
 Después de editar un JSON, reinicia el bot para que tome los cambios. Si el
 JSON tiene un error (por ejemplo, un alias apunta a un país inexistente), el
@@ -415,6 +424,28 @@ que no se aplica `max_age`: el control de duplicados se hace por id de aviso
 países, regiones o equivalencias, edita el JSON indicado arriba; los límites
 están en `internal/scrapers/firstjob.go`.
 
+Trabajando.com se activa con `/add-portal` (`trabajandocom`) y **solo cubre
+ofertas de Chile** (`www.trabajando.cl`). Consulta su API JSON de búsqueda
+(`/api/searchjob`) ordenada por fecha de publicación (`orden=FECHA_PUBLICACION`)
+con fecha y hora exactas en hora de Chile (`America/Santiago`), por lo que
+filtra por `max_age` antes de descargar cada detalle (`/api/ofertas/<id>`):
+
+- Filtra por región de Chile usando el catálogo editable en
+  `internal/data/trabajando_locations.json` (por ejemplo, `Santiago, Chile` o
+  `Providencia, Chile` → `region=1`; `Viña del Mar, Chile` → `region=6`;
+  `Concepción, Chile` → `region=9`). Una ciudad no reconocida se busca en todo
+  Chile y `/list-portals` lo advierte.
+- Soporta filtro nativo de modalidad remota mediante `jornadas=9`
+  (*Teletrabajo*) cuando la ubicación es `Remoto` o `Remoto, Chile`.
+- Con `Worldwide` o `Chile` busca en todo Chile sin filtro de modalidad.
+- Si el servidor solo tiene ubicaciones fuera de Chile (por ejemplo `España`),
+  el portal queda **pausado (⏸️)**.
+- Lee hasta 3 páginas de 15 avisos por keyword y hasta 25 detalles por ciclo;
+  para evitar ruido del buscador de Trabajando.cl (que aplica *stemming* y
+  busca en toda la descripción), filtra los avisos exigiendo coincidencia de
+  las palabras clave (o sus alias) en el **título** antes de descargar cada
+  detalle. Los límites están en `internal/scrapers/trabajandocom.go`.
+
 ### Probar un portal sin Discord
 
 Para probar un scraper en local sin levantar el bot, crea un archivo temporal
@@ -455,8 +486,8 @@ go run ./cmd/scrapetest
 ```
 
 Cambia el constructor (`NewChileTrabajosScraper`, `NewLinkedInScraper`,
-`NewComputrabajoScraper`, `NewGetOnBoardScraper` o `NewFirstJobScraper`, cada
-uno con su `...Options{}` vacío), la ubicación, las keywords y la antigüedad en
+`NewComputrabajoScraper`, `NewGetOnBoardScraper`, `NewFirstJobScraper` o
+`NewTrabajandoScraper`, cada uno con su `...Options{}` vacío), la ubicación, las keywords y la antigüedad en
 horas (cuarto argumento) según lo que quieras revisar. El último argumento son
 los IDs de avisos ya conocidos. FirstJob ignora la antigüedad porque el portal
 no publica fechas.
