@@ -313,21 +313,54 @@ func (c *Client) proxyRequest(rawURL string) (string, map[string]string) {
 	}
 }
 
+func (c *Client) fallbackProxyRequest(rawURL string) (string, map[string]string) {
+	base := strings.TrimRight(c.env("FALLBACK_PROXY_URL"), "/")
+	token := c.env("FALLBACK_PROXY_TOKEN")
+	if base == "" || token == "" {
+		return "", nil
+	}
+	targetURL := base + "?url=" + url.QueryEscape(rawURL)
+	return targetURL, map[string]string{
+		"X-Proxy-Token": token,
+	}
+}
+
+func isComputrabajoHost(rawURL string) bool {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	return host == "computrabajo.com" || strings.HasSuffix(host, ".computrabajo.com")
+}
+
 func (c *Client) requestTargets(rawURL string) []proxyTarget {
+	fallbackURL, fallbackHeaders := c.fallbackProxyRequest(rawURL)
+	if fallbackURL != "" && isComputrabajoHost(rawURL) {
+		return []proxyTarget{{url: fallbackURL, headers: fallbackHeaders}}
+	}
+
+	var targets []proxyTarget
 	if c.proxyMode() == "off" {
-		return []proxyTarget{{url: rawURL}}
+		targets = []proxyTarget{{url: rawURL}}
+	} else {
+		proxyURL, headers := c.proxyRequest(rawURL)
+		if proxyURL == "" {
+			targets = []proxyTarget{{url: rawURL}}
+		} else if c.proxyMode() == "always" {
+			targets = []proxyTarget{{url: proxyURL, headers: headers}}
+		} else {
+			targets = []proxyTarget{
+				{url: rawURL},
+				{url: proxyURL, headers: headers},
+			}
+		}
 	}
-	proxyURL, headers := c.proxyRequest(rawURL)
-	if proxyURL == "" {
-		return []proxyTarget{{url: rawURL}}
+
+	if fallbackURL != "" {
+		targets = append(targets, proxyTarget{url: fallbackURL, headers: fallbackHeaders})
 	}
-	if c.proxyMode() == "always" {
-		return []proxyTarget{{url: proxyURL, headers: headers}}
-	}
-	return []proxyTarget{
-		{url: rawURL},
-		{url: proxyURL, headers: headers},
-	}
+	return targets
 }
 
 func mergeHeaders(base, extra map[string]string) map[string]string {
