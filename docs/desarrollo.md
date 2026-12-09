@@ -36,7 +36,7 @@ Antes de abrir un PR:
 gofmt -l .          # no debe imprimir archivos
 go vet ./...
 go test ./...
-go test -race ./... # recomendado en Linux/CI; es lo que corre .github/workflows/pipeline.yml
+go test -race ./... # recomendado en Linux/CI; en PRs con código es lo que corre pipeline.yml (job Tests)
 ```
 
 Cada paquete tiene sus tests junto al código (`*_test.go`). Para un paquete puntual:

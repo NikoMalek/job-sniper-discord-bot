@@ -20,20 +20,30 @@ docker run --env-file .env -v "$PWD/data:/app/data" job-sniper-bot
 
 ## CI/CD (`.github/workflows/pipeline.yml`)
 
-Disparadores: `push` y `pull_request` a `dev`/`main` (filtrados por rutas
-`**.go`, `internal/data/**`, `go.mod`/`go.sum`, `Dockerfile`, `.dockerignore` y el
-propio workflow) y `workflow_dispatch` manual.
+Disparadores: `push` a `dev`/`main` (filtrado por rutas de código: `**.go`,
+`internal/data/**`, `go.mod`/`go.sum`, `Dockerfile`, `.dockerignore` y el propio
+workflow), `pull_request` a `dev`/`main` **sin** filtro de rutas (siempre dispara) y
+`workflow_dispatch` manual.
 
 Jobs:
 
-1. **test**: `go vet ./...` y `go test -race ./...` en `ubuntu-latest` con Go según `go.mod`.
-2. **docker**: `docker build -t job-sniper-bot:ci .` (solo valida que la imagen construya).
-3. **deploy**: depende de `test` y `docker`; corre solo en `push` o `workflow_dispatch`.
+1. **changes** (solo en pull requests): `dorny/paths-filter@v3` (con permiso
+   `pull-requests: read`) publica la salida `code`, verdadera si el PR toca
+   `**/*.go`, `internal/data/**`, `go.mod`/`go.sum`, `Dockerfile`, `.dockerignore` o
+   el propio workflow.
+2. **test**: `go vet ./...` y `go test -race ./...` en `ubuntu-latest` con Go según
+   `go.mod`. Depende de `changes`: en pull requests corre solo si `code=true`; en
+   `push`/`workflow_dispatch` corre sin esa condición.
+3. **docker**: `docker build -t job-sniper-bot:ci .` (solo valida que la imagen
+   construya), con la misma condición que `test`.
+4. **deploy**: depende de `test` y `docker`; corre solo en `push` o `workflow_dispatch`.
    Usa el entorno `production` si la rama es `main` y `dev` en caso contrario, y despliega
    vía API de Dokploy (secrets `DOKPLOY_URL`, `DOKPLOY_API_KEY`, `DOKPLOY_APPLICATION_ID`),
    esperando el resultado con un timeout de 20 minutos (polling de 10 s hasta 900 s).
 
-No hay deploy automático en pull requests: ahí solo se validan tests y build de imagen.
+No hay deploy automático en pull requests. En un PR sin cambios de código (p. ej.
+solo `.md`), el job `changes` termina OK y `test`/`docker` se omiten (quedan
+*skipped*) en vez de ejecutarse.
 
 ## Variables en despliegue
 

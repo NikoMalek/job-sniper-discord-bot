@@ -34,7 +34,7 @@ SQLite. Memoria del diseño: ver [docs/arquitectura.md](docs/arquitectura.md).
 | `worker/job-sniper-proxy.js` | Proxy de salida para Cloudflare Workers (no es parte del binario Go) |
 | `proxy/` | Proxy HTTP de respaldo en Go para Vercel (`proxy/api/index.go`, módulo aparte `jobsniper-proxy` en `proxy/go.mod`); no es parte del binario Go |
 | `site/` | Sitio público en Astro (`site/package.json`); no participa en el build de Go ni en Docker |
-| `.github/workflows/pipeline.yml` | CI: `go vet`, `go test -race`, build Docker y deploy a Dokploy |
+| `.github/workflows/pipeline.yml` | CI: `go vet`, `go test -race`, build Docker y deploy a Dokploy; en PRs, detección de cambios con `dorny/paths-filter` para omitir test/build si no hay código |
 
 ## Entorno y Comandos
 
