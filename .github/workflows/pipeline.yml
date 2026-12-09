@@ -73,7 +73,7 @@ jobs:
   deploy:
     name: Deploy
     needs: [test, docker]
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.test.result == 'success' && needs.docker.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:
