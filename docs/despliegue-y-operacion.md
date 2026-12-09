@@ -1,0 +1,125 @@
+# Despliegue y operación
+
+## Docker
+
+El `Dockerfile` hace un build multi-stage: compila con `golang:1.27-alpine` y
+`CGO_ENABLED=0` (binario estático, `-trimpath -ldflags="-s -w"`) y copia solo el
+binario a una imagen final `gcr.io/distroless/static-debian12`. No incluye `worker/`,
+`site/` ni la documentación (ver `.dockerignore`).
+
+```bash
+docker build -t job-sniper-bot .
+docker run --env-file .env -v "$PWD/data:/app/data" job-sniper-bot
+# Windows/PowerShell: docker run --env-file .env -v ${PWD}/data:/app/data job-sniper-bot
+```
+
+- La imagen declara `VOLUME ["/app/data"]`; monta ese directorio para persistir la
+  SQLite. `DB_PATH` conserva su defecto `data/jobs.db` (relativo a `/app` en el contenedor).
+- Entrypoint: `/app/jobsniper`. Apagado graceful ante `SIGTERM` (10 s de timeout en `cmd/jobsniper/main.go`).
+- Sin volumen, la base se pierde al recrear el contenedor: los avisos ya notificados se repetirían.
+
+## CI/CD (`.github/workflows/pipeline.yml`)
+
+Disparadores: `push` a `dev`/`main` (filtrado por rutas de código: `**.go`,
+`internal/data/**`, `go.mod`/`go.sum`, `Dockerfile`, `.dockerignore` y el propio
+workflow), `pull_request` a `dev`/`main` **sin** filtro de rutas (siempre dispara) y
+`workflow_dispatch` manual.
+
+Jobs:
+
+1. **changes** (solo en pull requests): `dorny/paths-filter@v3` (con permiso
+   `pull-requests: read`) publica la salida `code`, verdadera si el PR toca
+   `**/*.go`, `internal/data/**`, `go.mod`/`go.sum`, `Dockerfile`, `.dockerignore` o
+   el propio workflow.
+2. **test**: `go vet ./...` y `go test -race ./...` en `ubuntu-latest` con Go según
+   `go.mod`. Depende de `changes`: en pull requests corre solo si `code=true`; en
+   `push`/`workflow_dispatch` corre sin esa condición.
+3. **docker**: `docker build -t job-sniper-bot:ci .` (solo valida que la imagen
+   construya), con la misma condición que `test`.
+4. **deploy**: depende de `test` y `docker`; corre solo en `push` o `workflow_dispatch`.
+   Usa el entorno `production` si la rama es `main` y `dev` en caso contrario, y despliega
+   vía API de Dokploy (secrets `DOKPLOY_URL`, `DOKPLOY_API_KEY`, `DOKPLOY_APPLICATION_ID`),
+   esperando el resultado con un timeout de 20 minutos (polling de 10 s hasta 900 s).
+
+No hay deploy automático en pull requests. En un PR sin cambios de código (p. ej.
+solo `.md`), el job `changes` termina OK y `test`/`docker` se omiten (quedan
+*skipped*) en vez de ejecutarse.
+
+## Variables en despliegue
+
+Ver la tabla en [AGENTS.md](../AGENTS.md#entorno-y-comandos) y `.env.example`.
+En un servidor/contenedor deja `JOB_PROXY_MODE` **vacío**: cada portal usa su modo por
+defecto (ChileTrabajos `always`; el resto `fallback`). `JOB_PROXY_MODE=off` es solo para
+desarrollo local. Deja también `FALLBACK_PROXY_URL`/`FALLBACK_PROXY_TOKEN` vacíos si
+no despliegas el proxy de respaldo en Vercel.
+
+## Proxies opcionales
+
+Hay dos capas complementarias: un proxy principal en Cloudflare Workers y un proxy de respaldo en Vercel.
+
+### Proxy principal: Cloudflare Worker
+
+`worker/job-sniper-proxy.js` es un Worker de Cloudflare que reenvía `GET` hacia los
+hosts permitidos, para servidores cuya IP no llega a un portal o es bloqueada/rate-limited.
+
+Puesta en marcha (resumen; el detalle completo está en los comentarios del propio archivo):
+
+1. En Cloudflare → Workers & Pages → Create → Worker, pegar el contenido de `worker/job-sniper-proxy.js`.
+2. Settings → Variables and Secrets: agregar el Secret `PROXY_TOKEN` con un valor largo y aleatorio.
+3. Opcional: variable `ALLOWED_HOSTS` (separada por comas; exacta o comodín de subdominio
+   `*.computrabajo.com`). Por defecto cubre ChileTrabajos, LinkedIn, Computrabajo,
+   FirstJob, Get on Board y Trabajando.com.
+4. Desplegar; la URL es `https://<nombre>.<subdominio>.workers.dev`. Comprobar con `curl https://<worker>/__health` → `ok`.
+5. En el bot: `JOB_PROXY_URL=https://<worker>`, `JOB_PROXY_TOKEN=<mismo valor>` y `JOB_PROXY_MODE` vacío (automático) u `off`/`fallback`/`always` para forzar.
+
+El bot envía `X-Proxy-Token` y `X-Target-Host`; el Worker valida ambos, solo acepta
+`GET`, reenvía path y query sin cambios y tiene un timeout upstream de 25 s. Solo se
+proxian los hosts declarados por cada scraper (`PROXY_HOSTS` en `internal/scrapers/`):
+si el Worker no está configurado (falta URL o token), todo va directo. Como detalle heredado, `proxyBase`/`proxyToken` aceptan los alias `CHILETRABAJOS_PROXY_URL`/`CHILETRABAJOS_PROXY_TOKEN` cuando las variables `JOB_PROXY_*` están vacías; prefiere siempre las `JOB_PROXY_*`.
+
+Modos por portal:
+
+| Portal | Modo por defecto (`JOB_PROXY_MODE` vacío) |
+|---|---|
+| ChileTrabajos | `always` |
+| LinkedIn, Computrabajo, Get on Board, FirstJob, Trabajando.com | `fallback` |
+
+Nota: si el proxy de respaldo (Vercel) está configurado, Computrabajo **no** usa este modo: va directo por el respaldo (ver la sección siguiente).
+
+
+### Proxy de respaldo en Vercel (`proxy/`)
+
+`proxy/api/index.go` es una función serverless en Go (módulo aparte `jobsniper-proxy`, `proxy/go.mod`), pensada para desplegarse en Vercel con el Root Directory del proyecto en `proxy/`. Actúa como respaldo del Worker de Cloudflare; no forma parte del binario principal ni de la imagen Docker.
+
+Contrato con el bot (`fallbackProxyRequest`/`requestTargets` en `internal/httpclient/httpclient.go`):
+
+- El bot llama a `<FALLBACK_PROXY_URL>?url=<url de destino escapada>` con el header `X-Proxy-Token: <FALLBACK_PROXY_TOKEN>`.
+- **Computrabajo** (`computrabajo.com` o `*.computrabajo.com`): si el respaldo está configurado, va **directo por él** y tiene precedencia sobre `JOB_PROXY_MODE` (incluido `off`).
+- **Resto de portales**: se intenta primero según `JOB_PROXY_MODE` (directo, Worker en modo `always`, o directo con fallback al Worker) y el respaldo se agrega como **último recurso**.
+- Si `FALLBACK_PROXY_URL` o `FALLBACK_PROXY_TOKEN` están vacíos, el respaldo no se usa y el comportamiento anterior no cambia.
+
+Del lado de Vercel (`proxy/api/index.go`):
+
+1. Definir el secreto `PROXY_SECRET`: si está definido, exige que `X-Proxy-Token` coincida (si no, responde `401`); si no está definido, **no exige token**, así que conviene definirlo siempre.
+2. Opcional: `ALLOWED_HOSTS` (mismo formato que en el Worker: exactos o `*.dominio`). Por defecto, la misma lista que el Worker: ChileTrabajos, LinkedIn, `*.computrabajo.com`, FirstJob, Get on Board y Trabajando.com.
+3. Solo acepta destinos `http`/`https` hacia hosts permitidos (si no, `400`/`403`), reenvía con headers de navegador y tiene un timeout upstream de 15 s.
+
+En el bot:
+
+```bash
+FALLBACK_PROXY_URL=https://<proyecto>.vercel.app/api
+FALLBACK_PROXY_TOKEN=<el mismo valor que PROXY_SECRET en Vercel>
+```
+
+En local déjalos vacíos (igual que `JOB_PROXY_*`).
+
+## Operación y troubleshooting
+
+- **LinkedIn devuelve `429`**: la API guest aplicó rate limit; el ciclo de ese portal se omite y el bot sigue. Si persiste, revisa el proxy (`fallback`/`always`) o la frecuencia (`CHECK_INTERVAL_MINUTES`).
+- **ChileTrabajos tarda o agota el tiempo directo**: es esperable en algunos despliegues; por eso su defecto es `always` vía Worker. Sin Worker, activa el portal solo donde la conexión directa funcione.
+- **Computrabajo falla pese a tener `JOB_PROXY_*` correcto**: si `FALLBACK_PROXY_*` está configurado, Computrabajo va directo por el respaldo de Vercel y no por el Worker. Revisa `PROXY_SECRET`/`ALLOWED_HOSTS` en Vercel (un `401` suele ser token distinto entre `FALLBACK_PROXY_TOKEN` y `PROXY_SECRET`) antes que la configuración del Worker.
+- **El bot no arranca tras editar un JSON**: `data.Load` valida los catálogos al inicio y aborta indicando el archivo/problema. Corrige el JSON (ver [portales-y-datos.md](portales-y-datos.md)) y reinicia.
+- **Avisos duplicados tras reiniciar**: suele significar que `DB_PATH` no apunta al volumen persistido (`/app/data` en Docker). Verifica `data/jobs.db` (y los `-wal`/`-shm`) dentro del volumen.
+- **Un portal aparece pausado (⏸️)**: todas las ubicaciones del servidor quedan fuera de su cobertura. Revisa `/list-portals` y ajusta ubicaciones con `/add-location` o quita el portal con `/remove-portal`.
+- **Logs**: `LOG_LEVEL=DEBUG` en local/entorno de staging da el detalle de scrapers y del monitor; `WARNING`/`ERROR` van a stderr según `internal/config/logging.go`.
+- **Limpieza automática**: las filas de `notified_jobs` se purgan a las 25 h (`NotifiedRetentionHours`); no requiere cronjobs externos.

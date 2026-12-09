@@ -74,7 +74,7 @@ El comportamiento actual es:
 - **Get on Board**: igual que LinkedIn, intenta directo y usa el Worker como
   fallback si la API pública falla o bloquea la petición.
 - **Computrabajo**: igual que LinkedIn, intenta directo y usa el Worker como
-  fallback.
+  fallback; si el proxy de respaldo (Vercel) está configurado, va directo por él (ver abajo).
 - **FirstJob**: igual que LinkedIn y Computrabajo, intenta directo y usa el
   Worker como fallback.
 - **Trabajando.com**: igual que LinkedIn, intenta directo y usa el Worker como
@@ -120,6 +120,23 @@ En un entorno desplegado (VPS, contenedor, etc.), `JOB_PROXY_MODE` vacío deja e
 modo automático por portal. También se puede usar `fallback` o `always` para
 forzar un comportamiento común.
 
+### Proxy de respaldo en Vercel
+
+Además del Worker, el proyecto incluye una función Go en [`proxy/api/index.go`](proxy/api/index.go) (módulo aparte en `proxy/go.mod`), desplegable en Vercel y pensada como respaldo. El bot la usa si configuras:
+
+```powershell
+FALLBACK_PROXY_URL=https://<proyecto>.vercel.app/api
+FALLBACK_PROXY_TOKEN=<token>
+```
+
+Comportamiento (`requestTargets` en `internal/httpclient/httpclient.go`):
+
+- **Computrabajo**: si el respaldo está configurado, va directo por él (tiene precedencia sobre `JOB_PROXY_MODE`).
+- **Resto de portales**: se intenta primero según `JOB_PROXY_MODE` y el respaldo queda como último recurso.
+- Si `FALLBACK_PROXY_URL`/`FALLBACK_PROXY_TOKEN` están vacíos, este proxy no se usa y el comportamiento anterior no cambia.
+
+En Vercel, configura el Root Directory del proyecto en `proxy/`, el secreto `PROXY_SECRET` (debe coincidir con `FALLBACK_PROXY_TOKEN`; si no lo defines, la función no exige token) y, opcionalmente, `ALLOWED_HOSTS` (por defecto, los mismos hosts que el Worker). La función solo acepta URLs `http`/`https` hacia hosts permitidos y responde en 15 s como máximo.
+
 En **local**, donde normalmente la conexión directa sí funciona, por ende se
 debe configurar así:
 
@@ -127,9 +144,11 @@ debe configurar así:
 JOB_PROXY_URL=
 JOB_PROXY_TOKEN=
 JOB_PROXY_MODE=off
+FALLBACK_PROXY_URL=
+FALLBACK_PROXY_TOKEN=
 ```
 
-Así las pruebas locales nunca pasan por el Worker.
+Así las pruebas locales nunca pasan por ningún proxy.
 
 ## Contribuir
 Los aportes son bienvenidos. Lee [CONTRIBUTING.md](CONTRIBUTING.md) para ver el flujo de ramas, cómo probar cambios y qué tipos de aportes buscamos.

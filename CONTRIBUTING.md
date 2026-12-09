@@ -20,8 +20,8 @@ Sigue la sección **Desarrollo local** del [README](README.md): Go 1.27 o
 superior, `go mod download`, `Copy-Item .env.example .env` y un `.env`
 con tu propio token de bot de prueba.
 
-En local usa `JOB_PROXY_MODE=off` y deja vacías `JOB_PROXY_URL` y
-`JOB_PROXY_TOKEN`, para que las pruebas nunca pasen por el Worker.
+En local usa `JOB_PROXY_MODE=off` y deja vacías `JOB_PROXY_URL`,
+`JOB_PROXY_TOKEN`, `FALLBACK_PROXY_URL` y `FALLBACK_PROXY_TOKEN`, para que las pruebas nunca pasen por ningún proxy.
 
 ## Flujo de ramas
 
@@ -78,7 +78,7 @@ plantilla. Además:
 - Respeta los límites de páginas y de detalles por ciclo para no sobrecargar
   el portal.
 - Declara los hosts que consulta y, si usa el proxy, agrégalos también a
-  `ALLOWED_HOSTS` del Worker.
+  `ALLOWED_HOSTS` del Worker y a la lista por defecto de `proxy/api/index.go`.
 - Documenta en el README su cobertura, sus filtros y sus limitaciones (por
   ejemplo, si no publica fecha).
 - Busca dónde aparecen los demás portales en el código (por ejemplo, buscando
