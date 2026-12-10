@@ -1,7 +1,7 @@
 # Job Sniper Discord Bot
 
 Bot multi-servidor para detectar vacantes recientes de LinkedIn, ChileTrabajos,
-Computrabajo, Get on Board, FirstJob y Trabajando.com, y publicarlas en un canal de Discord.
+Computrabajo, Get on Board, FirstJob, Trabajando.com y BNE, y publicarlas en un canal de Discord.
 
 ## Requisitos
 
@@ -79,12 +79,14 @@ El comportamiento actual es:
   Worker como fallback.
 - **Trabajando.com**: igual que LinkedIn, intenta directo y usa el Worker como
   fallback.
+- **BNE**: igual que LinkedIn, intenta directo y usa el Worker como fallback.
 
-El Worker solo reenvía peticiones `GET` hacia los hosts permitidos y requiere
+El Worker reenvía peticiones `GET` y `POST` hacia los hosts permitidos y requiere
 un token compartido con el bot. `ALLOWED_HOSTS` acepta hosts exactos y
 comodines de subdominio como `*.computrabajo.com`, que cubre todos los países
 del portal. Para FirstJob se permiten `firstjob.me` y `www.firstjob.me`, para
-Get on Board `www.getonbrd.com` y para Trabajando.com `www.trabajando.cl`.
+Get on Board `www.getonbrd.com`, para Trabajando.com `www.trabajando.cl` y para
+BNE `www.bne.cl`.
 
 ### Modos
 
@@ -103,6 +105,7 @@ Get on Board `www.getonbrd.com` y para Trabajando.com `www.trabajando.cl`.
 | Get on Board | `fallback` |
 | FirstJob | `fallback` |
 | Trabajando.com | `fallback` |
+| BNE | `fallback` |
 
 Solo se proxean los hosts permitidos por cada scraper (`PROXY_HOSTS`) y el
 Worker valida además su lista `ALLOWED_HOSTS`. Si el Worker no está
@@ -325,6 +328,11 @@ países, alias o equivalencias de ciudades:
     las 16 regiones de Chile aceptados por el parámetro `region` de
     Trabajando.cl, junto con alias de ciudades y comunas que se resuelven a su
     región correspondiente.
+- `internal/data/bne_locations.json`
+  - `regions`: lista de `{ "id", "label", "aliases" }` con los IDs numéricos
+    exactos de las 16 regiones de Chile aceptados por `idsRegion` en la API de
+    BNE (`www.bne.cl`), junto con alias de ciudades y comunas que se resuelven
+    a su región correspondiente.
 
 Después de editar un JSON, reinicia el bot para que tome los cambios. Si el
 JSON tiene un error (por ejemplo, un alias apunta a un país inexistente), el
@@ -465,6 +473,27 @@ filtra por `max_age` antes de descargar cada detalle (`/api/ofertas/<id>`):
   las palabras clave (o sus alias) en el **título** antes de descargar cada
   detalle. Los límites están en `internal/scrapers/trabajandocom.go`.
 
+BNE (Bolsa Nacional de Empleo) se activa con `/add-portal` (`bne`) y **solo
+cubre ofertas de Chile** (`www.bne.cl`). Consulta su API JSON pública
+(`POST /api/ofertas/busqueda`), que devuelve la descripción completa, empresa,
+ubicación y fecha de publicación en la misma búsqueda (sin peticiones extra de
+detalle):
+
+- Filtra por región de Chile usando el catálogo editable en
+  `internal/data/bne_locations.json` (por ejemplo, `Santiago, Chile` o
+  `Providencia, Chile` → región `378`; `Viña del Mar, Chile` → `375`;
+  `Concepción, Chile` → `384`). Una ciudad no reconocida se busca en todo Chile
+  y `/list-portals` lo advierte.
+- BNE no ofrece un filtro nativo de modalidad remota: con `Worldwide`, `Chile`,
+  `Remoto` o `Remoto, Chile` busca en todo Chile.
+- Si el servidor solo tiene ubicaciones fuera de Chile (por ejemplo `España`),
+  el portal queda **pausado (⏸️)**.
+- **Precisión de fecha**: BNE solo publica fecha calendario (`YYYY-MM-DD`, sin
+  hora), por lo que `max_age` filtra por fecha en hora de Chile
+  (`America/Santiago`) y el embed muestra la fecha (por ejemplo `10 dic 2026`).
+- Lee hasta 3 páginas de 20 avisos por keyword. Los límites están en
+  `internal/scrapers/bne.go`.
+
 ### Probar un portal sin Discord
 
 Para probar un scraper en local sin levantar el bot, crea un archivo temporal
@@ -505,8 +534,8 @@ go run ./cmd/scrapetest
 ```
 
 Cambia el constructor (`NewChileTrabajosScraper`, `NewLinkedInScraper`,
-`NewComputrabajoScraper`, `NewGetOnBoardScraper`, `NewFirstJobScraper` o
-`NewTrabajandoScraper`, cada uno con su `...Options{}` vacío), la ubicación, las keywords y la antigüedad en
+`NewComputrabajoScraper`, `NewGetOnBoardScraper`, `NewFirstJobScraper`,
+`NewTrabajandoScraper` o `NewBNEScraper`, cada uno con su `...Options{}` vacío), la ubicación, las keywords y la antigüedad en
 horas (cuarto argumento) según lo que quieras revisar. El último argumento son
 los IDs de avisos ya conocidos. FirstJob ignora la antigüedad porque el portal
 no publica fechas.

@@ -87,7 +87,7 @@ go run ./cmd/scrapetest
 
 Constructores disponibles: `NewLinkedInScraper`, `NewChileTrabajosScraper`,
 `NewComputrabajoScraper`, `NewGetOnBoardScraper`, `NewFirstJobScraper`,
-`NewTrabajandoScraper` (cada uno con su `...Options{}`). El cuarto argumento de
+`NewTrabajandoScraper`, `NewBNEScraper` (cada uno con su `...Options{}`). El cuarto argumento de
 `FetchJobs` es la antigüedad máxima en horas y el quinto, los IDs ya conocidos.
 FirstJob ignora la antigüedad porque el portal no publica fechas. Borra
 `cmd/scrapetest` antes de cualquier commit.

@@ -1,6 +1,6 @@
 ---
 name: job-sniper-datos-ubicaciones
-description: Editar los catálogos JSON de ubicaciones y alias en internal/data (countries, ciudades de ChileTrabajos, Computrabajo, FirstJob, Trabajando, alias de keywords) sin tocar Go, validando referencias y arranque. Usar cuando se pida agregar un país, ciudad, región, alias o equivalencia, o cuando el bot falle al iniciar por un JSON inválido.
+description: Editar los catálogos JSON de ubicaciones y alias en internal/data (countries, ciudades de ChileTrabajos, Computrabajo, FirstJob, Trabajando, BNE, alias de keywords) sin tocar Go, validando referencias y arranque. Usar cuando se pida agregar un país, ciudad, región, alias o equivalencia, o cuando el bot falle al iniciar por un JSON inválido.
 ---
 
 # Job Sniper — Datos de ubicaciones y alias
@@ -19,6 +19,7 @@ Referencia de esquemas: `docs/portales-y-datos.md`. Comportamiento visible: `REA
 | `computrabajo_locations.json` | `computrabajo.go` | Por país: `label`, `subdomain`, `aliases`, `locations[]` con `slug` **exacto** (nunca generado), `region`, `city` |
 | `firstjob_locations.json` | `firstjob.go` | Por país: `country_id` exacto, `regions[]` con `id` exacto; `CAM` sin regiones (`countries_covered`, `country_codes_covered`) |
 | `trabajando_locations.json` | `trabajando.go` | `regions[]` de Chile: `id` exacto del parámetro `region`, `aliases` ciudad/comuna→región |
+| `bne_locations.json` | `bne.go` | `regions[]` de Chile: `id` numérico exacto (`idsRegion`), `aliases` ciudad/comuna→región |
 | `keyword_aliases.json` | `keywords.go` | Variantes de keywords para matching |
 | `blacklist_keyword_alias_groups.json` | `keywords.go` | Grupos de alias de `/add-blacklist-keyword` (`incluir_alias`) |
 
