@@ -216,6 +216,11 @@ func DefaultRegistry() *Registry {
 			ProxyMode:  TrabajandoProxyMode,
 			ProxyHosts: []string{TrabajandoProxyHost},
 		})
+		bneClient := httpclient.NewClient(httpclient.Options{
+			Source:     BNESource,
+			ProxyMode:  BNEProxyMode,
+			ProxyHosts: []string{BNEProxyHost},
+		})
 		defaultRegistry = NewRegistry(
 			NewGetOnBoardScraper(GetOnBoardOptions{Fetcher: boardClient}),
 			NewChileTrabajosScraper(ChileTrabajosOptions{Fetcher: chileClient}),
@@ -223,6 +228,7 @@ func DefaultRegistry() *Registry {
 			NewFirstJobScraper(FirstJobOptions{Fetcher: firstJobClient}),
 			NewLinkedInScraper(LinkedInOptions{Fetcher: linkedInClient}),
 			NewTrabajandoScraper(TrabajandoOptions{Fetcher: trabajandoClient}),
+			NewBNEScraper(BNEOptions{Fetcher: bneClient}),
 		)
 	})
 	return defaultRegistry

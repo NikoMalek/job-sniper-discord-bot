@@ -35,6 +35,7 @@ const (
 		"icon192-64920e83a21d9477c8d163577f6cd2f6691c9bcd0499e37325dcb1246709e3e8.png"
 	firstJobIcon   = "https://cdn.firstjob.me/asset-web/header_fj.png"
 	trabajandoIcon = "https://staticcdn.trabajando.cl/logo_tbj/logo_generico_azul.jpg"
+	bneIcon        = "https://www.bne.cl/img/common/bne-logo.webp"
 )
 
 const (
@@ -44,6 +45,7 @@ const (
 	getOnBoardColor    = 0<<16 | 147<<8 | 211
 	firstJobColor      = 233<<16 | 64<<8 | 108
 	trabajandoColor    = 0<<16 | 97<<8 | 242
+	bneColor           = 15<<16 | 105<<8 | 180
 	blurpleColor       = 88<<16 | 101<<8 | 242
 )
 
@@ -175,6 +177,8 @@ func sourceStyle(source string) (int, string) {
 		return firstJobColor, firstJobIcon
 	case "trabajando.com":
 		return trabajandoColor, trabajandoIcon
+	case "bne":
+		return bneColor, bneIcon
 	default:
 		return blurpleColor, ""
 	}

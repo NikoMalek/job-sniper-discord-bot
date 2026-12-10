@@ -43,7 +43,7 @@ Notas por portal que afectan al flujo:
 | `internal/scrapers` | Interfaz `Scraper`, `BaseScraper` (cobertura/planes), `Registry` y una implementación por portal. |
 | `internal/monitor` | Scheduler por intervalo, ejecución concurrente por servidor/portal (con semáforo), filtrado previo a entrega y agrupación de resultados. |
 | `internal/store` | Persistencia SQLite: configuración por servidor, `notified_jobs`, tracking experimental y migraciones. |
-| `internal/data` | Catálogos JSON embebidos y su validación; expone países, ciudades chilenas, ubicaciones de Computrabajo/FirstJob/Trabajando y alias de keywords. |
+| `internal/data` | Catálogos JSON embebidos y su validación; expone países, ciudades chilenas, ubicaciones de Computrabajo/FirstJob/Trabajando/BNE y alias de keywords. |
 | `internal/locations` | Parseo y normalización del formato estándar de ubicación (`Worldwide`, `Remoto`, `Remoto, País`, `País`, `Ciudad, País`) a `LocationIntent`. |
 | `internal/matching` | Coincidencia keyword↔vacante (alias, variantes `backend`/`back-end`, respaldo en descripción) y filtro de idioma. |
 | `internal/languages` | Catálogo de idiomas soportados y sus etiquetas para comandos. |

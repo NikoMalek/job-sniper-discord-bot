@@ -59,7 +59,7 @@ Hay dos capas complementarias: un proxy principal en Cloudflare Workers y un pro
 
 ### Proxy principal: Cloudflare Worker
 
-`worker/job-sniper-proxy.js` es un Worker de Cloudflare que reenvía `GET` hacia los
+`worker/job-sniper-proxy.js` es un Worker de Cloudflare que reenvía `GET` y `POST` hacia los
 hosts permitidos, para servidores cuya IP no llega a un portal o es bloqueada/rate-limited.
 
 Puesta en marcha (resumen; el detalle completo está en los comentarios del propio archivo):
@@ -68,12 +68,12 @@ Puesta en marcha (resumen; el detalle completo está en los comentarios del prop
 2. Settings → Variables and Secrets: agregar el Secret `PROXY_TOKEN` con un valor largo y aleatorio.
 3. Opcional: variable `ALLOWED_HOSTS` (separada por comas; exacta o comodín de subdominio
    `*.computrabajo.com`). Por defecto cubre ChileTrabajos, LinkedIn, Computrabajo,
-   FirstJob, Get on Board y Trabajando.com.
+   FirstJob, Get on Board, Trabajando.com y BNE.
 4. Desplegar; la URL es `https://<nombre>.<subdominio>.workers.dev`. Comprobar con `curl https://<worker>/__health` → `ok`.
 5. En el bot: `JOB_PROXY_URL=https://<worker>`, `JOB_PROXY_TOKEN=<mismo valor>` y `JOB_PROXY_MODE` vacío (automático) u `off`/`fallback`/`always` para forzar.
 
-El bot envía `X-Proxy-Token` y `X-Target-Host`; el Worker valida ambos, solo acepta
-`GET`, reenvía path y query sin cambios y tiene un timeout upstream de 25 s. Solo se
+El bot envía `X-Proxy-Token` y `X-Target-Host`; el Worker valida ambos, acepta
+`GET` y `POST`, reenvía path y query sin cambios y tiene un timeout upstream de 25 s. Solo se
 proxian los hosts declarados por cada scraper (`PROXY_HOSTS` en `internal/scrapers/`):
 si el Worker no está configurado (falta URL o token), todo va directo. Como detalle heredado, `proxyBase`/`proxyToken` aceptan los alias `CHILETRABAJOS_PROXY_URL`/`CHILETRABAJOS_PROXY_TOKEN` cuando las variables `JOB_PROXY_*` están vacías; prefiere siempre las `JOB_PROXY_*`.
 
@@ -82,7 +82,7 @@ Modos por portal:
 | Portal | Modo por defecto (`JOB_PROXY_MODE` vacío) |
 |---|---|
 | ChileTrabajos | `always` |
-| LinkedIn, Computrabajo, Get on Board, FirstJob, Trabajando.com | `fallback` |
+| LinkedIn, Computrabajo, Get on Board, FirstJob, Trabajando.com, BNE | `fallback` |
 
 Nota: si el proxy de respaldo (Vercel) está configurado, Computrabajo **no** usa este modo: va directo por el respaldo (ver la sección siguiente).
 
@@ -101,7 +101,7 @@ Contrato con el bot (`fallbackProxyRequest`/`requestTargets` en `internal/httpcl
 Del lado de Vercel (`proxy/api/index.go`):
 
 1. Definir el secreto `PROXY_SECRET`: si está definido, exige que `X-Proxy-Token` coincida (si no, responde `401`); si no está definido, **no exige token**, así que conviene definirlo siempre.
-2. Opcional: `ALLOWED_HOSTS` (mismo formato que en el Worker: exactos o `*.dominio`). Por defecto, la misma lista que el Worker: ChileTrabajos, LinkedIn, `*.computrabajo.com`, FirstJob, Get on Board y Trabajando.com.
+2. Opcional: `ALLOWED_HOSTS` (mismo formato que en el Worker: exactos o `*.dominio`). Por defecto, la misma lista que el Worker: ChileTrabajos, LinkedIn, `*.computrabajo.com`, FirstJob, Get on Board, Trabajando.com y BNE.
 3. Solo acepta destinos `http`/`https` hacia hosts permitidos (si no, `400`/`403`), reenvía con headers de navegador y tiene un timeout upstream de 15 s.
 
 En el bot:

@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-const defaultAllowedHosts = "www.chiletrabajos.cl,www.linkedin.com,cl.linkedin.com,*.computrabajo.com,firstjob.me,www.firstjob.me,www.getonbrd.com,www.trabajando.cl"
+const defaultAllowedHosts = "www.chiletrabajos.cl,www.linkedin.com,cl.linkedin.com,*.computrabajo.com,firstjob.me,www.firstjob.me,www.getonbrd.com,www.trabajando.cl,www.bne.cl"
 
 func isAllowedHost(host string) bool {
 	raw := os.Getenv("ALLOWED_HOSTS")
@@ -60,14 +60,34 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 		Timeout: 15 * time.Second,
 	}
 
-	req, err := http.NewRequest("GET", targetURL, nil)
+	method := http.MethodGet
+	var body io.Reader
+	switch r.Method {
+	case "", http.MethodGet:
+		method = http.MethodGet
+	case http.MethodPost:
+		method = http.MethodPost
+		body = r.Body
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	req, err := http.NewRequest(method, targetURL, body)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
+	if accept := r.Header.Get("Accept"); accept != "" {
+		req.Header.Set("Accept", accept)
+	} else {
+		req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
+	}
+	if ct := r.Header.Get("Content-Type"); ct != "" && method == http.MethodPost {
+		req.Header.Set("Content-Type", ct)
+	}
 	req.Header.Set("Accept-Language", "es-CL,es;q=0.9,en;q=0.8")
 	req.Header.Set("Sec-Ch-Ua", `"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"`)
 	req.Header.Set("Sec-Ch-Ua-Mobile", "?0")

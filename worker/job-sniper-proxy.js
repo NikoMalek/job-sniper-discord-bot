@@ -3,8 +3,8 @@
  *
  * The bot uses this Worker when it cannot reach a portal directly, or as a
  * fallback after a portal rate-limits the server's IP. It only forwards GET
- * requests to hosts listed in ALLOWED_HOSTS, so it cannot be abused as an
- * open proxy.
+ * and POST requests to hosts listed in ALLOWED_HOSTS, so it cannot be abused
+ * as an open proxy.
  *
  * Setup (Cloudflare dashboard -> Workers & Pages -> Create -> Worker):
  *   1. Paste this file as the Worker code.
@@ -12,7 +12,7 @@
  *      with a long random value.
  *   3. Optional: add a variable ALLOWED_HOSTS with a comma-separated list of
  *      hosts (defaults to ChileTrabajos + LinkedIn + Computrabajo + FirstJob +
- *      Get on Board + Trabajando.com).
+ *      Get on Board + Trabajando.com + BNE).
  *      Entries may be exact hosts or subdomain wildcards such as
  *      "*.computrabajo.com".
  *   4. Deploy. The Worker URL is https://<name>.<subdomain>.workers.dev.
@@ -28,10 +28,10 @@
 
 const ORIGIN_SCHEME = "https";
 const DEFAULT_ALLOWED_HOSTS =
-  "www.chiletrabajos.cl,www.linkedin.com,cl.linkedin.com,*.computrabajo.com,firstjob.me,www.firstjob.me,www.getonbrd.com,www.trabajando.cl";
+  "www.chiletrabajos.cl,www.linkedin.com,cl.linkedin.com,*.computrabajo.com,firstjob.me,www.firstjob.me,www.getonbrd.com,www.trabajando.cl,www.bne.cl";
 const UPSTREAM_TIMEOUT_MS = 25_000;
 const HOST_PATTERN = /^[a-z0-9.-]+$/;
-const FORWARDED_HEADERS = ["user-agent", "accept", "accept-language"];
+const FORWARDED_HEADERS = ["user-agent", "accept", "accept-language", "content-type"];
 
 function text(status, message) {
   return new Response(message + "\n", {
@@ -64,7 +64,7 @@ function isAllowedHost(host, allowed) {
 
 export default {
   async fetch(request, env) {
-    if (request.method !== "GET") {
+    if (request.method !== "GET" && request.method !== "POST") {
       return text(405, "method not allowed");
     }
 
@@ -103,12 +103,16 @@ export default {
 
     let upstream;
     try {
-      upstream = await fetch(target, {
-        method: "GET",
+      const fetchInit = {
+        method: request.method,
         headers,
         redirect: "follow",
         signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-      });
+      };
+      if (request.method === "POST") {
+        fetchInit.body = request.body;
+      }
+      upstream = await fetch(target, fetchInit);
     } catch (error) {
       return text(502, "upstream error: " + (error && error.message));
     }

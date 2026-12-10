@@ -8,7 +8,7 @@
 ## Resumen del Proyecto
 
 Bot multi-servidor en Go que detecta vacantes recientes en LinkedIn,
-ChileTrabajos, Computrabajo, Get on Board, FirstJob y Trabajando.com, las
+ChileTrabajos, Computrabajo, Get on Board, FirstJob, Trabajando.com y BNE, las
 filtra por servidor (ubicaciones, palabras clave, idiomas, listas negras y
 antigüedad) y las publica como embeds en un canal de Discord. Persistencia en
 SQLite. Memoria del diseño: ver [docs/arquitectura.md](docs/arquitectura.md).
@@ -25,7 +25,7 @@ SQLite. Memoria del diseño: ver [docs/arquitectura.md](docs/arquitectura.md).
 |---|---|
 | `cmd/jobsniper/main.go` | Punto de entrada: cablea config, store, catálogos, bot, monitor y apagado graceful |
 | `internal/bot/` | Cliente de Discord, comandos slash de administración y zona experimental, onboarding, embeds |
-| `internal/scrapers/` | Contrato `Scraper` (`scrapers.go`) + un archivo por portal: `linkedin.go`, `chiletrabajos.go`, `computrabajo.go`, `getonbrd.go`, `firstjob.go`, `trabajandocom.go` |
+| `internal/scrapers/` | Contrato `Scraper` (`scrapers.go`) + un archivo por portal: `linkedin.go`, `chiletrabajos.go`, `computrabajo.go`, `getonbrd.go`, `firstjob.go`, `trabajandocom.go`, `bne.go` |
 | `internal/monitor/` | Bucle por intervalo: recorre servidores, lanza portales, filtra y entrega avisos (`monitor.go`, `delivery.go`) |
 | `internal/store/` | SQLite (`modernc.org/sqlite`): esquema y migraciones (`schema.go`), configuración por servidor, avisos notificados y tracking experimental |
 | `internal/data/` | Catálogos JSON embebidos (`//go:embed *.json`) + loaders/validadores en Go. Ver [docs/portales-y-datos.md](docs/portales-y-datos.md) |

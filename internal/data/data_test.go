@@ -53,6 +53,9 @@ func TestLoadEmbeddedCatalogs(t *testing.T) {
 	if got := len(catalog.Trabajando().Regions); got != 16 {
 		t.Errorf("len(Trabajando().Regions) = %d, want 16", got)
 	}
+	if got := len(catalog.BNE().Regions); got != 16 {
+		t.Errorf("len(BNE().Regions) = %d, want 16", got)
+	}
 	if len(catalog.KeywordAliases()) == 0 {
 		t.Error("KeywordAliases() is empty")
 	}
@@ -233,6 +236,44 @@ func TestParseTrabajandoValidation(t *testing.T) {
 			_, err := parseTrabajandoCatalog([]byte(tt.raw))
 			if err == nil || err.Error() != tt.wantErr {
 				t.Fatalf("parseTrabajandoCatalog() error = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestParseBNEValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		raw     string
+		wantErr string
+	}{
+		{
+			name:    "empty regions",
+			raw:     `{"regions":[]}`,
+			wantErr: "bne_locations.json: regions list is empty",
+		},
+		{
+			name:    "invalid region id",
+			raw:     `{"regions":[{"id":0,"label":"Metropolitana"}]}`,
+			wantErr: "bne_locations.json: invalid region id: 0",
+		},
+		{
+			name:    "duplicate region id",
+			raw:     `{"regions":[{"id":378,"label":"A"},{"id":378,"label":"B"}]}`,
+			wantErr: "bne_locations.json: duplicate region id: 378",
+		},
+		{
+			name:    "empty label",
+			raw:     `{"regions":[{"id":378,"label":"  "}]}`,
+			wantErr: "bne_locations.json: empty label for region id 378",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := parseBNECatalog([]byte(tt.raw))
+			if err == nil || err.Error() != tt.wantErr {
+				t.Fatalf("parseBNECatalog() error = %v, want %q", err, tt.wantErr)
 			}
 		})
 	}

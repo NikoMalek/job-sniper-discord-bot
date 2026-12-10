@@ -217,5 +217,8 @@ func cloneRequest(request Request) Request {
 	for name, value := range request.Headers {
 		clone.Headers[name] = value
 	}
+	if len(request.Body) > 0 {
+		clone.Body = append([]byte(nil), request.Body...)
+	}
 	return clone
 }

@@ -1,6 +1,6 @@
 # Portales y datos
 
-Referencia interna de los seis portales y de los catálogos JSON editables. El
+Referencia interna de los siete portales y de los catálogos JSON editables. El
 comportamiento visible para el usuario (comandos, cobertura narrada, formatos de
 ubicación) está en [README.md](../README.md); aquí va el detalle para tocar código.
 
@@ -38,6 +38,7 @@ type Scraper interface {
 | `getonbrd` | Get on Board | Todos (`nil`) | `fallback` | `getOnBoardMaxPages=3` (50/página) | API pública `https://www.getonbrd.com/api/v0/` sin token; filtra fecha/ubicación en local; ignora avisos sin fecha |
 | `firstjob` | FirstJob | Catálogo: `CL PE CO MX AR EC CAM` | `fallback` | `firstJobMaxPages=3`, `firstJobMaxDetails=25` | **Sin fechas**: ignora `max_age`, deduplica por `knownJobIDs`; filtra por `country[]`/`region[]`, no por ciudad |
 | `trabajandocom` | Trabajando.com | Solo `CL` | `fallback` | `trabajandoMaxPages=3`, `trabajandoMaxDetails=25` (15/página) | API `/api/searchjob` ordenada por fecha (`America/Santiago`); exige keyword en el **título** antes del detalle; filtro remoto nativo `jornadas=9` |
+| `bne` | BNE | Solo `CL` | `fallback` | `bneMaxPages=3` (20/página, sin detalles extra) | API pública `POST /api/ofertas/busqueda` en `www.bne.cl` con descripción completa en búsqueda; filtra por región (`idsRegion`) y fecha calendario (`America/Santiago`, sin hora) |
 
 Constantes de slug/fuente/proxy viven al inicio de cada archivo en `internal/scrapers/`
 (`<Portal>Slug`, `<Portal>Source`, `<Portal>ProxyMode`, `<Portal>ProxyHost(s)`).
@@ -54,6 +55,7 @@ Se embeben con `//go:embed *.json` y los valida `data.Load`
 | `computrabajo_locations.json` | `computrabajo.go` | `default_country` (def. `CL`) y `countries` por código: `label`, `subdomain`, `aliases`, `locations[]` con `slug` **exacto**, `label`, `region`, `city`, `aliases` |
 | `firstjob_locations.json` | `firstjob.go` | `default_country` y `countries` por código: `label`, `country_id` exacto, `aliases`, `regions[]` (`id` exacto, `label`, `aliases`); `CAM` sin regiones, con `countries_covered`/`country_codes_covered` |
 | `trabajando_locations.json` | `trabajando.go` | `regions[]` de Chile: `id` exacto (param. `region`), `label`, `aliases` de ciudades/comunas → región |
+| `bne_locations.json` | `bne.go` | `regions[]` de Chile: `id` numérico exacto (`idsRegion`), `label`, `aliases` de ciudades/comunas → región |
 | `keyword_aliases.json` | `keywords.go` | Alias de palabras clave para matching (p. ej. variantes de roles) |
 | `blacklist_keyword_alias_groups.json` | `keywords.go` | Grupos de alias para `/add-blacklist-keyword` con `incluir_alias` |
 
