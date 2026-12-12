@@ -1,6 +1,6 @@
 ---
 name: job-sniper-datos-ubicaciones
-description: Editar los catálogos JSON de ubicaciones y alias en internal/data (countries, ciudades de ChileTrabajos, Computrabajo, FirstJob, Trabajando, alias de keywords) sin tocar Go, validando referencias y arranque. Usar cuando se pida agregar un país, ciudad, región, alias o equivalencia, o cuando el bot falle al iniciar por un JSON inválido.
+description: Editar los catálogos JSON de ubicaciones y alias en internal/data (countries, ciudades de ChileTrabajos, Computrabajo, FirstJob, Trabajando, Empleos Públicos, alias de keywords) sin tocar Go, validando referencias y arranque. Usar cuando se pida agregar un país, ciudad, región, alias o equivalencia, o cuando el bot falle al iniciar por un JSON inválido.
 ---
 
 # Job Sniper — Datos de ubicaciones y alias
@@ -19,6 +19,7 @@ Referencia de esquemas: `docs/portales-y-datos.md`. Comportamiento visible: `REA
 | `computrabajo_locations.json` | `computrabajo.go` | Por país: `label`, `subdomain`, `aliases`, `locations[]` con `slug` **exacto** (nunca generado), `region`, `city` |
 | `firstjob_locations.json` | `firstjob.go` | Por país: `country_id` exacto, `regions[]` con `id` exacto; `CAM` sin regiones (`countries_covered`, `country_codes_covered`) |
 | `trabajando_locations.json` | `trabajando.go` | `regions[]` de Chile: `id` exacto del parámetro `region`, `aliases` ciudad/comuna→región |
+| `empleospublicos_locations.json` | `empleospublicos.go` | `regions[]` de Chile: `value` exacto del parámetro `region`, `aliases` ciudad/comuna→región |
 | `keyword_aliases.json` | `keywords.go` | Variantes de keywords para matching |
 | `blacklist_keyword_alias_groups.json` | `keywords.go` | Grupos de alias de `/add-blacklist-keyword` (`incluir_alias`) |
 
@@ -30,7 +31,7 @@ Referencia de esquemas: `docs/portales-y-datos.md`. Comportamiento visible: `REA
    - Países/alias: el código debe existir en `countries`; los alias se normalizan (mayúsculas/acentos), no hace falta duplicar variantes por tilde.
    - Computrabajo: copiar el `slug` textual del filtro real del portal (`...-en-<slug>`); **nunca** construirlo desde texto libre. Una ciudad fuera del catálogo se busca en todo el país (el bot lo advierte), así que no inventar slugs aproximados.
    - FirstJob: usar los `country_id`/`region[].id` exactos del portal; sin equivalencia regional se busca todo el país.
-   - ChileTrabajos/Trabajando: la ciudad nueva va como alias del `bucket`/`region` correcto (p. ej. Viña del Mar → Valparaíso), no como entrada suelta si el portal no la tiene.
+   - ChileTrabajos/Trabajando/Empleos Públicos: la ciudad nueva va como alias del `bucket`/`region` correcto (p. ej. Viña del Mar → Valparaíso), no como entrada suelta si el portal no la tiene.
 3. No tocar los `.go` salvo que el esquema necesite un campo nuevo (en ese caso, loader + tests en el mismo cambio).
 
 ## Verificación (obligatoria)

@@ -216,6 +216,11 @@ func DefaultRegistry() *Registry {
 			ProxyMode:  TrabajandoProxyMode,
 			ProxyHosts: []string{TrabajandoProxyHost},
 		})
+		empleosPublicosClient := httpclient.NewClient(httpclient.Options{
+			Source:     EmpleosPublicosSource,
+			ProxyMode:  EmpleosPublicosProxyMode,
+			ProxyHosts: []string{EmpleosPublicosProxyHost},
+		})
 		defaultRegistry = NewRegistry(
 			NewGetOnBoardScraper(GetOnBoardOptions{Fetcher: boardClient}),
 			NewChileTrabajosScraper(ChileTrabajosOptions{Fetcher: chileClient}),
@@ -223,6 +228,7 @@ func DefaultRegistry() *Registry {
 			NewFirstJobScraper(FirstJobOptions{Fetcher: firstJobClient}),
 			NewLinkedInScraper(LinkedInOptions{Fetcher: linkedInClient}),
 			NewTrabajandoScraper(TrabajandoOptions{Fetcher: trabajandoClient}),
+			NewEmpleosPublicosScraper(EmpleosPublicosOptions{Fetcher: empleosPublicosClient}),
 		)
 	})
 	return defaultRegistry

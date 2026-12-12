@@ -16,6 +16,7 @@ const (
 	computrabajoLocationsFile       = "computrabajo_locations.json"
 	firstJobLocationsFile           = "firstjob_locations.json"
 	trabajandoLocationsFile         = "trabajando_locations.json"
+	empleosPublicosLocationsFile    = "empleospublicos_locations.json"
 	keywordAliasesFile              = "keyword_aliases.json"
 	blacklistKeywordAliasGroupsFile = "blacklist_keyword_alias_groups.json"
 )
@@ -29,6 +30,7 @@ type Catalog struct {
 	computrabajo    ComputrabajoCatalog
 	firstJob        FirstJobCatalog
 	trabajando      TrabajandoCatalog
+	empleosPublicos EmpleosPublicosCatalog
 	keywordAliases  map[string][]string
 	blacklistGroups [][]string
 }
@@ -43,6 +45,7 @@ func Load(ctx context.Context) (*Catalog, error) {
 		computrabajoLocationsFile,
 		firstJobLocationsFile,
 		trabajandoLocationsFile,
+		empleosPublicosLocationsFile,
 		keywordAliasesFile,
 		blacklistKeywordAliasGroupsFile,
 	}
@@ -76,6 +79,8 @@ func Load(ctx context.Context) (*Catalog, error) {
 			catalog.firstJob, err = parseFirstJobCatalog(raw)
 		case trabajandoLocationsFile:
 			catalog.trabajando, err = parseTrabajandoCatalog(raw)
+		case empleosPublicosLocationsFile:
+			catalog.empleosPublicos, err = parseEmpleosPublicosCatalog(raw)
 		case keywordAliasesFile:
 			catalog.keywordAliases, err = parseKeywordAliases(raw)
 		case blacklistKeywordAliasGroupsFile:
@@ -127,6 +132,11 @@ func (c *Catalog) FirstJob() FirstJobCatalog {
 // Trabajando returns the Trabajando.com location catalog.
 func (c *Catalog) Trabajando() TrabajandoCatalog {
 	return c.trabajando
+}
+
+// EmpleosPublicos returns the Empleos Públicos location catalog.
+func (c *Catalog) EmpleosPublicos() EmpleosPublicosCatalog {
+	return c.empleosPublicos
 }
 
 // KeywordAliases returns a copy of the keyword alias mapping.

@@ -1,7 +1,7 @@
 # Job Sniper Discord Bot
 
 Bot multi-servidor para detectar vacantes recientes de LinkedIn, ChileTrabajos,
-Computrabajo, Get on Board, FirstJob y Trabajando.com, y publicarlas en un canal de Discord.
+Computrabajo, Get on Board, FirstJob, Trabajando.com y Empleos Públicos, y publicarlas en un canal de Discord.
 
 ## Requisitos
 
@@ -79,12 +79,15 @@ El comportamiento actual es:
   Worker como fallback.
 - **Trabajando.com**: igual que LinkedIn, intenta directo y usa el Worker como
   fallback.
+- **Empleos Públicos**: igual que LinkedIn, intenta directo y usa el Worker como
+  fallback.
 
 El Worker solo reenvía peticiones `GET` hacia los hosts permitidos y requiere
 un token compartido con el bot. `ALLOWED_HOSTS` acepta hosts exactos y
 comodines de subdominio como `*.computrabajo.com`, que cubre todos los países
 del portal. Para FirstJob se permiten `firstjob.me` y `www.firstjob.me`, para
-Get on Board `www.getonbrd.com` y para Trabajando.com `www.trabajando.cl`.
+Get on Board `www.getonbrd.com`, para Trabajando.com `www.trabajando.cl` y para
+Empleos Públicos `www.empleospublicos.cl`.
 
 ### Modos
 
@@ -103,6 +106,7 @@ Get on Board `www.getonbrd.com` y para Trabajando.com `www.trabajando.cl`.
 | Get on Board | `fallback` |
 | FirstJob | `fallback` |
 | Trabajando.com | `fallback` |
+| Empleos Públicos | `fallback` |
 
 Solo se proxean los hosts permitidos por cada scraper (`PROXY_HOSTS`) y el
 Worker valida además su lista `ALLOWED_HOSTS`. Si el Worker no está
@@ -197,7 +201,7 @@ Comandos:
 - `/list-languages`: muestra los idiomas disponibles y los activos.
 - `/add-portal` y `/remove-portal`: activa o desactiva portales de empleo
   (`linkedin`, `chiletrabajos`, `computrabajo`, `getonbrd`, `firstjob`,
-  `trabajandocom`).
+  `trabajandocom`, `empleospublicos`).
   Cada servidor debe conservar al menos uno activo. `/add-portal` ofrece todos
   los portales disponibles y rechaza uno incompatible con las ubicaciones
   actuales, explicando cómo corregirlo. `/remove-portal` solo ofrece los
@@ -325,6 +329,11 @@ países, alias o equivalencias de ciudades:
     las 16 regiones de Chile aceptados por el parámetro `region` de
     Trabajando.cl, junto con alias de ciudades y comunas que se resuelven a su
     región correspondiente.
+- `internal/data/empleospublicos_locations.json`
+  - `regions`: lista de `{ "value", "label", "aliases" }` con los nombres
+    exactos de las 16 regiones de Chile aceptados por el parámetro `region` de
+    `apiConvocatorias.ashx` en Empleos Públicos, junto con alias de ciudades y
+    comunas.
 
 Después de editar un JSON, reinicia el bot para que tome los cambios. Si el
 JSON tiene un error (por ejemplo, un alias apunta a un país inexistente), el
@@ -465,6 +474,32 @@ filtra por `max_age` antes de descargar cada detalle (`/api/ofertas/<id>`):
   las palabras clave (o sus alias) en el **título** antes de descargar cada
   detalle. Los límites están en `internal/scrapers/trabajandocom.go`.
 
+Empleos Públicos se activa con `/add-portal` (`empleospublicos`) y **solo cubre
+convocatorias del Estado de Chile** (`www.empleospublicos.cl`). Consulta su API
+JSON pública (`/apiConvocatorias.ashx?status=Abierta&sort=recent`) por keyword y
+región:
+
+- Filtra por región de Chile usando el catálogo editable en
+  `internal/data/empleospublicos_locations.json` (por ejemplo,
+  `Santiago, Chile` o `Providencia, Chile` → `Región Metropolitana`;
+  `Viña del Mar, Chile` → `Región de Valparaíso`; `Concepción, Chile` →
+  `Región del Biobío`). Una ciudad no reconocida se busca en todo Chile y
+  `/list-portals` lo advierte.
+- Con `Worldwide`, `Chile`, `Remoto` o `Remoto, Chile` busca en todo Chile (el
+  portal no tiene filtro de modalidad remota, por lo que incluye convocatorias
+  presenciales y lo advierte en `/list-portals`).
+- Si el servidor solo tiene ubicaciones fuera de Chile (por ejemplo `España`),
+  el portal queda **pausado (⏸️)**.
+- El portal solo publica la **fecha de inicio** sin hora exacta (en hora de
+  Chile, `America/Santiago`), por lo que `max_age` se evalúa por fecha
+  calendario antes de descargar detalles y el embed muestra la fecha (por
+  ejemplo, `11 dic 2026`).
+- Lee hasta 3 páginas de 20 convocatorias por keyword y hasta 25 detalles por
+  ciclo para extraer el *Objetivo del cargo* (para convocatorias que redirigen a
+  sitios externos del Estado, usa el resumen estructurado de la API con
+  ministerio, área, renta bruta y fecha de cierre). Los límites están en
+  `internal/scrapers/empleospublicos.go`.
+
 ### Probar un portal sin Discord
 
 Para probar un scraper en local sin levantar el bot, crea un archivo temporal
@@ -505,8 +540,8 @@ go run ./cmd/scrapetest
 ```
 
 Cambia el constructor (`NewChileTrabajosScraper`, `NewLinkedInScraper`,
-`NewComputrabajoScraper`, `NewGetOnBoardScraper`, `NewFirstJobScraper` o
-`NewTrabajandoScraper`, cada uno con su `...Options{}` vacío), la ubicación, las keywords y la antigüedad en
+`NewComputrabajoScraper`, `NewGetOnBoardScraper`, `NewFirstJobScraper`,
+`NewTrabajandoScraper` o `NewEmpleosPublicosScraper`, cada uno con su `...Options{}` vacío), la ubicación, las keywords y la antigüedad en
 horas (cuarto argumento) según lo que quieras revisar. El último argumento son
 los IDs de avisos ya conocidos. FirstJob ignora la antigüedad porque el portal
 no publica fechas.

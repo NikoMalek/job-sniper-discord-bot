@@ -33,18 +33,20 @@ const (
 	computrabajoIcon  = "https://cl.computrabajo.com/c/img/logos/logoct-ogp.png"
 	getOnBoardIcon    = "https://d2dgum4gsvdsrq.cloudfront.net/assets/" +
 		"icon192-64920e83a21d9477c8d163577f6cd2f6691c9bcd0499e37325dcb1246709e3e8.png"
-	firstJobIcon   = "https://cdn.firstjob.me/asset-web/header_fj.png"
-	trabajandoIcon = "https://staticcdn.trabajando.cl/logo_tbj/logo_generico_azul.jpg"
+	firstJobIcon        = "https://cdn.firstjob.me/asset-web/header_fj.png"
+	trabajandoIcon      = "https://staticcdn.trabajando.cl/logo_tbj/logo_generico_azul.jpg"
+	empleosPublicosIcon = "https://www.serviciocivil.cl/wp-content/uploads/2022/08/logo-rrss-1.png"
 )
 
 const (
-	linkedInColor      = 10<<16 | 102<<8 | 194
-	chileTrabajosColor = 31<<16 | 83<<8 | 114
-	computrabajoColor  = 242<<16 | 107<<8 | 33
-	getOnBoardColor    = 0<<16 | 147<<8 | 211
-	firstJobColor      = 233<<16 | 64<<8 | 108
-	trabajandoColor    = 0<<16 | 97<<8 | 242
-	blurpleColor       = 88<<16 | 101<<8 | 242
+	linkedInColor        = 10<<16 | 102<<8 | 194
+	chileTrabajosColor   = 31<<16 | 83<<8 | 114
+	computrabajoColor    = 242<<16 | 107<<8 | 33
+	getOnBoardColor      = 0<<16 | 147<<8 | 211
+	firstJobColor        = 233<<16 | 64<<8 | 108
+	trabajandoColor      = 0<<16 | 97<<8 | 242
+	empleosPublicosColor = 255<<16 | 59<<8 | 75
+	blurpleColor         = 88<<16 | 101<<8 | 242
 )
 
 // ErrNoJobs is returned when an embed is requested for an empty group.
@@ -175,6 +177,8 @@ func sourceStyle(source string) (int, string) {
 		return firstJobColor, firstJobIcon
 	case "trabajando.com":
 		return trabajandoColor, trabajandoIcon
+	case "empleos públicos":
+		return empleosPublicosColor, empleosPublicosIcon
 	default:
 		return blurpleColor, ""
 	}
