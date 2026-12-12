@@ -241,3 +241,31 @@ func TestSendJobContinuesWhenLogoFails(t *testing.T) {
 		t.Fatalf("unexpected sends: %+v", messages.sends)
 	}
 }
+
+func TestSendJobClearsMissingFreehireLogo(t *testing.T) {
+	ctx := context.Background()
+	now := notifierTestNow()
+	messages := &stubMessageSender{}
+	logos := &stubLogoFetcher{response: pngLogoResponse(nil, "text/plain")}
+	logos.response.StatusCode = http.StatusNotFound
+	sender := NewSender(SenderOptions{
+		Messages: messages,
+		Logos:    logos,
+		Now:      func() time.Time { return now },
+	})
+
+	record := notifierTestJob()
+	record.Source = "Freehire"
+	record.CompanyLogoURL = "https://logo.freehire.me/Unknown%20Company"
+
+	ok, err := sender.SendJob(ctx, "channel-123", record)
+	if err != nil || !ok {
+		t.Fatalf("send job = %v, %v", ok, err)
+	}
+	if len(messages.sends) != 1 {
+		t.Fatalf("sent %d messages, want 1", len(messages.sends))
+	}
+	if messages.sends[0].message.Embeds[0].Thumbnail != nil {
+		t.Errorf("expected nil thumbnail when logo.freehire.me returns 404, got %+v", messages.sends[0].message.Embeds[0].Thumbnail)
+	}
+}

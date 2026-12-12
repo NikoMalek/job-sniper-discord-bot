@@ -1,6 +1,6 @@
 # Portales y datos
 
-Referencia interna de los seis portales y de los catálogos JSON editables. El
+Referencia interna de los siete portales y de los catálogos JSON editables. El
 comportamiento visible para el usuario (comandos, cobertura narrada, formatos de
 ubicación) está en [README.md](../README.md); aquí va el detalle para tocar código.
 
@@ -38,6 +38,7 @@ type Scraper interface {
 | `getonbrd` | Get on Board | Todos (`nil`) | `fallback` | `getOnBoardMaxPages=3` (50/página) | API pública `https://www.getonbrd.com/api/v0/` sin token; filtra fecha/ubicación en local; ignora avisos sin fecha |
 | `firstjob` | FirstJob | Catálogo: `CL PE CO MX AR EC CAM` | `fallback` | `firstJobMaxPages=3`, `firstJobMaxDetails=25` | **Sin fechas**: ignora `max_age`, deduplica por `knownJobIDs`; filtra por `country[]`/`region[]`, no por ciudad |
 | `trabajandocom` | Trabajando.com | Solo `CL` | `fallback` | `trabajandoMaxPages=3`, `trabajandoMaxDetails=25` (15/página) | API `/api/searchjob` ordenada por fecha (`America/Santiago`); exige keyword en el **título** antes del detalle; filtro remoto nativo `jornadas=9` |
+| `freehire` | Freehire | Todos (`nil`) | `fallback` | `freehireMaxPages=3` (50/página) | API pública `GET https://freehire.me/api/v1/jobs/search` sin token (`sort=posted_at`, `countries`, `work_mode=remote`); descarta cerradas y `fake_freshness`; ciudad filtrada localmente |
 
 Constantes de slug/fuente/proxy viven al inicio de cada archivo en `internal/scrapers/`
 (`<Portal>Slug`, `<Portal>Source`, `<Portal>ProxyMode`, `<Portal>ProxyHost(s)`).
