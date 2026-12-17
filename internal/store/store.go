@@ -66,10 +66,12 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		return nil, fmt.Errorf("create database directory: %w", err)
 	}
 
+	// modernc.org/sqlite only honors PRAGMAs passed as _pragma=name(value);
+	// mattn-style parameters such as _busy_timeout are silently ignored.
 	// Only the writer switches the file to WAL; the mode persists in the
 	// database header, so reader connections open it without extra locking.
 	writePool, err := openPool(
-		path+"?_busy_timeout=5000&_foreign_keys=1&_journal_mode=WAL", 1, 1,
+		path+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)", 1, 1,
 	)
 	if err != nil {
 		return nil, err
@@ -79,7 +81,9 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		return nil, fmt.Errorf("ping sqlite writer: %w", err)
 	}
 
-	readPool, err := openPool(path+"?_busy_timeout=5000&_foreign_keys=1", ReadPoolSize, ReadPoolSize)
+	readPool, err := openPool(
+		path+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)", ReadPoolSize, ReadPoolSize,
+	)
 	if err != nil {
 		writePool.Close()
 		return nil, err
