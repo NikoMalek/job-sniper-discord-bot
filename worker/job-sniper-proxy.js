@@ -29,6 +29,7 @@
 const ORIGIN_SCHEME = "https";
 const DEFAULT_ALLOWED_HOSTS =
   "www.chiletrabajos.cl,www.linkedin.com,cl.linkedin.com,*.computrabajo.com,firstjob.me,www.firstjob.me,www.getonbrd.com,www.trabajando.cl,freehire.me,www.bne.cl";
+const DEFAULT_POST_ALLOWED_HOSTS = "www.bne.cl";
 const UPSTREAM_TIMEOUT_MS = 25_000;
 const HOST_PATTERN = /^[a-z0-9.-]+$/;
 const FORWARDED_HEADERS = ["user-agent", "accept", "accept-language", "content-type"];
@@ -45,6 +46,14 @@ function text(status, message) {
 
 function allowedHosts(env) {
   const raw = env.ALLOWED_HOSTS || DEFAULT_ALLOWED_HOSTS;
+  return raw
+    .split(",")
+    .map((host) => host.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function postAllowedHosts(env) {
+  const raw = env.POST_ALLOWED_HOSTS || DEFAULT_POST_ALLOWED_HOSTS;
   return raw
     .split(",")
     .map((host) => host.trim().toLowerCase())
@@ -89,6 +98,9 @@ export default {
     }
     if (!isAllowedHost(host, allowedHosts(env))) {
       return text(403, "host not allowed: " + host);
+    }
+    if (request.method === "POST" && !isAllowedHost(host, postAllowedHosts(env))) {
+      return text(403, "POST not allowed for host: " + host);
     }
 
     const target = ORIGIN_SCHEME + "://" + host + url.pathname + url.search;

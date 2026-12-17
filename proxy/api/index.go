@@ -10,12 +10,9 @@ import (
 )
 
 const defaultAllowedHosts = "www.chiletrabajos.cl,www.linkedin.com,cl.linkedin.com,*.computrabajo.com,firstjob.me,www.firstjob.me,www.getonbrd.com,www.trabajando.cl,freehire.me,www.bne.cl"
+const defaultPostAllowedHosts = "www.bne.cl"
 
-func isAllowedHost(host string) bool {
-	raw := os.Getenv("ALLOWED_HOSTS")
-	if raw == "" {
-		raw = defaultAllowedHosts
-	}
+func isHostInList(host, raw string) bool {
 	host = strings.ToLower(strings.TrimSpace(host))
 	for _, entry := range strings.Split(raw, ",") {
 		entry = strings.ToLower(strings.TrimSpace(entry))
@@ -31,6 +28,22 @@ func isAllowedHost(host string) bool {
 		}
 	}
 	return false
+}
+
+func isAllowedHost(host string) bool {
+	raw := os.Getenv("ALLOWED_HOSTS")
+	if raw == "" {
+		raw = defaultAllowedHosts
+	}
+	return isHostInList(host, raw)
+}
+
+func isPostAllowedHost(host string) bool {
+	raw := os.Getenv("POST_ALLOWED_HOSTS")
+	if raw == "" {
+		raw = defaultPostAllowedHosts
+	}
+	return isHostInList(host, raw)
 }
 
 func Handler(w http.ResponseWriter, r *http.Request) {
@@ -66,6 +79,14 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 	case "", http.MethodGet:
 		method = http.MethodGet
 	case http.MethodPost:
+		if secret == "" {
+			http.Error(w, "PROXY_SECRET is required for POST requests", http.StatusForbidden)
+			return
+		}
+		if !isPostAllowedHost(parsed.Hostname()) {
+			http.Error(w, "POST not allowed for host", http.StatusForbidden)
+			return
+		}
 		method = http.MethodPost
 		body = r.Body
 	default:

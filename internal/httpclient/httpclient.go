@@ -448,7 +448,8 @@ func (c *Client) Fetch(ctx context.Context, request Request) (*Response, error) 
 		)
 		if response != nil {
 			lastResponse = response
-			if !IsProxyWorthy(response) {
+			proxyMethodMismatch := len(target.headers) > 0 && response.StatusCode == http.StatusMethodNotAllowed
+			if !IsProxyWorthy(response) && !proxyMethodMismatch {
 				return response, nil
 			}
 		}
