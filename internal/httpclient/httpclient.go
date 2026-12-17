@@ -3,6 +3,7 @@
 package httpclient
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -61,12 +62,14 @@ func isTransportError(err error) bool {
 	return errors.As(err, &target)
 }
 
-// Request describes one GET request. A nil Retries selects
+// Request describes one HTTP request (GET by default). A nil Retries selects
 // Options.SearchRetries; a pointer to zero performs a single attempt.
 type Request struct {
+	Method  string
 	URL     string
 	Params  map[string]string
 	Headers map[string]string
+	Body    []byte
 	Retries *int
 	Label   string
 }
@@ -135,8 +138,9 @@ type clientOptions struct {
 }
 
 type proxyTarget struct {
-	url     string
-	headers map[string]string
+	url        string
+	headers    map[string]string
+	skipParams bool
 }
 
 // Client implements Fetcher with retries and proxy fallback.
@@ -313,13 +317,24 @@ func (c *Client) proxyRequest(rawURL string) (string, map[string]string) {
 	}
 }
 
-func (c *Client) fallbackProxyRequest(rawURL string) (string, map[string]string) {
+func (c *Client) fallbackProxyRequest(rawURL string, params map[string]string) (string, map[string]string) {
 	base := strings.TrimRight(c.env("FALLBACK_PROXY_URL"), "/")
 	token := c.env("FALLBACK_PROXY_TOKEN")
 	if base == "" || token == "" {
 		return "", nil
 	}
-	targetURL := base + "?url=" + url.QueryEscape(rawURL)
+	fullURL := rawURL
+	if len(params) > 0 {
+		if parsed, err := url.Parse(rawURL); err == nil {
+			query := parsed.Query()
+			for name, value := range params {
+				query.Set(name, value)
+			}
+			parsed.RawQuery = query.Encode()
+			fullURL = parsed.String()
+		}
+	}
+	targetURL := base + "?url=" + url.QueryEscape(fullURL)
 	return targetURL, map[string]string{
 		"X-Proxy-Token": token,
 	}
@@ -334,10 +349,10 @@ func isComputrabajoHost(rawURL string) bool {
 	return host == "computrabajo.com" || strings.HasSuffix(host, ".computrabajo.com")
 }
 
-func (c *Client) requestTargets(rawURL string) []proxyTarget {
-	fallbackURL, fallbackHeaders := c.fallbackProxyRequest(rawURL)
+func (c *Client) requestTargets(rawURL string, params map[string]string) []proxyTarget {
+	fallbackURL, fallbackHeaders := c.fallbackProxyRequest(rawURL, params)
 	if fallbackURL != "" && isComputrabajoHost(rawURL) {
-		return []proxyTarget{{url: fallbackURL, headers: fallbackHeaders}}
+		return []proxyTarget{{url: fallbackURL, headers: fallbackHeaders, skipParams: true}}
 	}
 
 	var targets []proxyTarget
@@ -358,7 +373,7 @@ func (c *Client) requestTargets(rawURL string) []proxyTarget {
 	}
 
 	if fallbackURL != "" {
-		targets = append(targets, proxyTarget{url: fallbackURL, headers: fallbackHeaders})
+		targets = append(targets, proxyTarget{url: fallbackURL, headers: fallbackHeaders, skipParams: true})
 	}
 	return targets
 }
@@ -397,7 +412,11 @@ func (c *Client) Fetch(ctx context.Context, request Request) (*Response, error) 
 	if label == "" {
 		label = "request"
 	}
-	targets := c.requestTargets(request.URL)
+	method := strings.ToUpper(strings.TrimSpace(request.Method))
+	if method == "" {
+		method = http.MethodGet
+	}
+	targets := c.requestTargets(request.URL, request.Params)
 	attempts := c.attempts(request)
 	var lastResponse *Response
 	var lastErr error
@@ -420,8 +439,12 @@ func (c *Client) Fetch(ctx context.Context, request Request) (*Response, error) 
 			// A 429 through the same proxy IP will not improve by retrying.
 			transportAttempts = 0
 		}
+		params := request.Params
+		if target.skipParams {
+			params = nil
+		}
 		response, err := c.requestAttempt(
-			ctx, target.url, request.Params, headers, transportAttempts, label,
+			ctx, method, target.url, params, headers, request.Body, transportAttempts, label,
 		)
 		if response != nil {
 			lastResponse = response
@@ -457,8 +480,9 @@ func IsProxyWorthy(response *Response) bool {
 
 func (c *Client) requestAttempt(
 	ctx context.Context,
-	rawURL string,
+	method, rawURL string,
 	params, headers map[string]string,
+	body []byte,
 	attempts int,
 	label string,
 ) (*Response, error) {
@@ -471,7 +495,7 @@ func (c *Client) requestAttempt(
 			return nil, fmt.Errorf("request %s: %w", label, err)
 		}
 
-		response, err := c.get(ctx, rawURL, params, headers)
+		response, err := c.do(ctx, method, rawURL, params, headers, body)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, fmt.Errorf("request %s: %w", label, ctx.Err())
@@ -557,10 +581,11 @@ func (c *Client) noteTransportFailure(err error) bool {
 	return true
 }
 
-func (c *Client) get(
+func (c *Client) do(
 	ctx context.Context,
-	rawURL string,
+	method, rawURL string,
 	params, headers map[string]string,
+	payload []byte,
 ) (*Response, error) {
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
@@ -572,7 +597,11 @@ func (c *Client) get(
 	}
 	parsed.RawQuery = query.Encode()
 
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	var bodyReader io.Reader
+	if len(payload) > 0 {
+		bodyReader = bytes.NewReader(payload)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, parsed.String(), bodyReader)
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}
@@ -582,7 +611,7 @@ func (c *Client) get(
 
 	response, err := c.httpClient.Do(request)
 	if err != nil {
-		return nil, &transportError{err: fmt.Errorf("GET %s: %w", parsed.String(), err)}
+		return nil, &transportError{err: fmt.Errorf("%s %s: %w", method, parsed.String(), err)}
 	}
 	defer response.Body.Close()
 

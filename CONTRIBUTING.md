@@ -66,7 +66,7 @@ go test ./...
 ## Aportes frecuentes
 
 **Ubicaciones y alias (JSON, sin tocar Go).** Se editan en `internal/data/`:
-- `countries.json`, `chiletrabajos_cities.json`, `computrabajo_locations.json`, `firstjob_locations.json` y `trabajando_locations.json`: países/ciudades/regiones/alias de ubicaciones.
+- `countries.json`, `chiletrabajos_cities.json`, `computrabajo_locations.json`, `firstjob_locations.json`, `trabajando_locations.json` y `bne_locations.json`: países/ciudades/regiones/alias de ubicaciones.
 - `keyword_aliases.json`: alias de palabras clave usadas al buscar coincidencias en ofertas.
 - `blacklist_keyword_alias_groups.json`: grupos de alias comunes para `/add-blacklist-keyword` con la opción `incluir_alias`.
 
