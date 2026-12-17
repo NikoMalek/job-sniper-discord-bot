@@ -498,3 +498,79 @@ func TestBNEScraperErrorPaths(t *testing.T) {
 		}
 	})
 }
+
+func TestBNEScraperSecondKeywordPaginatesOnGlobalOverlap(t *testing.T) {
+	now := time.Date(2026, 12, 10, 18, 0, 0, 0, time.UTC)
+
+	sharedItems := make([]bneOfferItem, bnePageSize)
+	for i := 0; i < bnePageSize; i++ {
+		sharedItems[i] = bneOfferItem{
+			ID:               int64(1000 + i),
+			NombrePuesto:     "Shared Role",
+			Empresario:       &bneEmpresario{NombreComercial: "Acme"},
+			FechaPublicacion: "2026-12-10",
+		}
+	}
+	page1Shared, _ := json.Marshal(bneSearchPage{
+		Content:       sharedItems,
+		TotalElements: bnePageSize,
+		TotalPages:    1,
+		Last:          true,
+	})
+	page1Overlap, _ := json.Marshal(bneSearchPage{
+		Content:       sharedItems,
+		TotalElements: bnePageSize + 1,
+		TotalPages:    2,
+		Last:          false,
+	})
+	page2Unique, _ := json.Marshal(bneSearchPage{
+		Content: []bneOfferItem{{
+			ID:               9999,
+			NombrePuesto:     "Backend Only Page 2",
+			Empresario:       &bneEmpresario{NombreComercial: "Beta"},
+			FechaPublicacion: "2026-12-10",
+		}},
+		TotalElements: bnePageSize + 1,
+		TotalPages:    2,
+		Last:          true,
+	})
+
+	fetcher := &bneStubFetcher{
+		handler: func(_ int, req httpclient.Request) (*httpclient.Response, error) {
+			var body bneSearchRequest
+			_ = json.Unmarshal(req.Body, &body)
+			switch {
+			case body.TextoBusqueda == "python":
+				return &httpclient.Response{StatusCode: http.StatusOK, Body: page1Shared}, nil
+			case body.TextoBusqueda == "backend" && req.Params["page"] == "0":
+				return &httpclient.Response{StatusCode: http.StatusOK, Body: page1Overlap}, nil
+			case body.TextoBusqueda == "backend" && req.Params["page"] == "1":
+				return &httpclient.Response{StatusCode: http.StatusOK, Body: page2Unique}, nil
+			default:
+				return &httpclient.Response{StatusCode: http.StatusOK, Body: []byte(`{"content":[],"last":true}`)}, nil
+			}
+		},
+	}
+
+	scraper := newTestBNEScraper(fetcher, now)
+	jobs, err := scraper.FetchJobs(context.Background(), []string{"python", "backend"}, "Chile", 24, nil)
+	if err != nil {
+		t.Fatalf("FetchJobs() error = %v", err)
+	}
+	if fetcher.callCount() != 3 {
+		t.Fatalf("HTTP calls = %d, want 3 (python p0, backend p0, backend p1)", fetcher.callCount())
+	}
+	if len(jobs) != bnePageSize+1 {
+		t.Fatalf("len(jobs) = %d, want %d", len(jobs), bnePageSize+1)
+	}
+	foundUnique := false
+	for _, j := range jobs {
+		if j.ID == "9999" {
+			foundUnique = true
+			break
+		}
+	}
+	if !foundUnique {
+		t.Fatal("expected unique job 9999 from second keyword page 2")
+	}
+}

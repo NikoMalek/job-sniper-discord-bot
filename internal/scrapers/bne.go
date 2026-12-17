@@ -575,6 +575,7 @@ func (s *BNEScraper) searchCandidates(
 	complete := true
 
 	for _, keyword := range terms {
+		seenForKeyword := make(map[string]struct{})
 		payload := bneSearchRequest{
 			TextoBusqueda:    keyword,
 			FechaPublicacion: cutoffDate,
@@ -656,21 +657,24 @@ func (s *BNEScraper) searchCandidates(
 				break
 			}
 
-			newJobs := 0
+			newForKeyword := 0
 			for _, item := range parsed.Content {
 				record, ok := bneRecordFromItem(item)
 				if !ok {
 					continue
+				}
+				if _, seen := seenForKeyword[record.Job.ID]; !seen {
+					seenForKeyword[record.Job.ID] = struct{}{}
+					newForKeyword++
 				}
 				if _, exists := candidates.Records[record.Job.ID]; exists {
 					continue
 				}
 				candidates.Records[record.Job.ID] = record
 				candidates.Order = append(candidates.Order, record.Job.ID)
-				newJobs++
 			}
 
-			if parsed.Last || len(parsed.Content) < bnePageSize || newJobs == 0 {
+			if parsed.Last || len(parsed.Content) < bnePageSize || newForKeyword == 0 {
 				break
 			}
 			if parsed.TotalPages > 0 && page+1 >= parsed.TotalPages {
