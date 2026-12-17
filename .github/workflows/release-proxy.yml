@@ -1,0 +1,56 @@
+name: Release Proxy
+
+on:
+  push:
+    branches: [main, dev]
+    paths:
+      - "proxy/**"
+      - ".github/workflows/release-proxy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: proxy/go.mod
+
+      - name: build (arm64)
+        working-directory: proxy
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o ../pi-proxy-linux-arm64 .
+
+      - name: checksum
+        run: sha256sum pi-proxy-linux-arm64 > pi-proxy-linux-arm64.sha256
+
+      - name: publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name == 'main' && 'proxy-latest' || 'proxy-dev' }}
+          name: ${{ github.ref_name == 'main' && 'proxy-latest' || 'proxy-dev' }}
+          prerelease: ${{ github.ref_name == 'dev' }}
+          make_latest: false
+          overwrite_files: true
+          files: |
+            pi-proxy-linux-arm64
+            pi-proxy-linux-arm64.sha256
+
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v2
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+
+      - name: Trigger update on Raspberry Pi
+        env:
+          SSH_KEY: ${{ secrets.PI_SSH_PRIVATE_KEY }}
+          UPDATE_CMD: ${{ github.ref_name == 'main' && 'sudo systemctl start pi-proxy-update.service' || 'sudo systemctl start pi-proxy-dev-update.service' }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "$SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh -o StrictHostKeyChecking=accept-new diego@100.89.208.31 "$UPDATE_CMD"
