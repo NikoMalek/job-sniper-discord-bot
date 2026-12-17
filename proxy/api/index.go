@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-const defaultAllowedHosts = "www.chiletrabajos.cl,www.linkedin.com,cl.linkedin.com,*.computrabajo.com,firstjob.me,www.firstjob.me,www.getonbrd.com,www.trabajando.cl"
+const defaultAllowedHosts = "www.chiletrabajos.cl,www.linkedin.com,cl.linkedin.com,*.computrabajo.com,firstjob.me,www.firstjob.me,www.getonbrd.com,www.trabajando.cl,freehire.me"
 
 func isAllowedHost(host string) bool {
 	raw := os.Getenv("ALLOWED_HOSTS")

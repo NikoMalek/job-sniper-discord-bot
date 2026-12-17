@@ -208,6 +208,8 @@ func (s *Sender) prepareMessage(
 			ContentType: attachment.ContentType(),
 			Reader:      bytes.NewReader(attachment.Content),
 		}}
+	} else if attachment == nil && len(jobs) > 0 && isBestEffortLogoHost(jobs[0].CompanyLogoURL) {
+		embed.Thumbnail = nil
 	}
 	return message, nil
 }
