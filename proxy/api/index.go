@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-const defaultAllowedHosts = "www.chiletrabajos.cl,www.linkedin.com,cl.linkedin.com,*.computrabajo.com,firstjob.me,www.firstjob.me,www.getonbrd.com,www.trabajando.cl,www.bne.cl"
+const defaultAllowedHosts = "www.chiletrabajos.cl,www.linkedin.com,cl.linkedin.com,*.computrabajo.com,firstjob.me,www.firstjob.me,www.getonbrd.com,www.trabajando.cl,freehire.me,www.bne.cl"
 
 func isAllowedHost(host string) bool {
 	raw := os.Getenv("ALLOWED_HOSTS")
@@ -73,10 +73,13 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, err := http.NewRequest(method, targetURL, body)
+	req, err := http.NewRequestWithContext(r.Context(), method, targetURL, body)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	if method == http.MethodPost && r.ContentLength > 0 {
+		req.ContentLength = r.ContentLength
 	}
 
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
@@ -92,10 +95,16 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 	req.Header.Set("Sec-Ch-Ua", `"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"`)
 	req.Header.Set("Sec-Ch-Ua-Mobile", "?0")
 	req.Header.Set("Sec-Ch-Ua-Platform", `"Windows"`)
-	req.Header.Set("Sec-Fetch-Dest", "document")
-	req.Header.Set("Sec-Fetch-Mode", "navigate")
-	req.Header.Set("Sec-Fetch-Site", "none")
-	req.Header.Set("Upgrade-Insecure-Requests", "1")
+	if method == http.MethodPost {
+		req.Header.Set("Sec-Fetch-Dest", "empty")
+		req.Header.Set("Sec-Fetch-Mode", "cors")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+	} else {
+		req.Header.Set("Sec-Fetch-Dest", "document")
+		req.Header.Set("Sec-Fetch-Mode", "navigate")
+		req.Header.Set("Sec-Fetch-Site", "none")
+		req.Header.Set("Upgrade-Insecure-Requests", "1")
+	}
 
 	resp, err := client.Do(req)
 	if err != nil {

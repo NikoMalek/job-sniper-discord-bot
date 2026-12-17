@@ -30,6 +30,18 @@ var prefetchLogoHosts = map[string]struct{}{
 	"ii.ct-stc.com":   {},
 	"firstjob.me":     {},
 	"www.firstjob.me": {},
+	"logo.freehire.me": {},
+}
+
+// isBestEffortLogoHost reports hosts whose logo URLs are inferred from company
+// names and commonly return 404 when no logo exists. When prefetching produces
+// no attachment, the embed thumbnail is cleared instead of sending a dead URL.
+func isBestEffortLogoHost(raw string) bool {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(parsed.Hostname(), "logo.freehire.me")
 }
 
 // LogoFetcher retrieves a company logo body. Tests inject a stub so no network

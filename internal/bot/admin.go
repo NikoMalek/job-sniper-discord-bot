@@ -458,6 +458,7 @@ func defaultPortalOrder() []string {
 		scrapers.FirstJobSlug,
 		scrapers.GetOnBoardSlug,
 		scrapers.TrabajandoSlug,
+		scrapers.FreehireSlug,
 		scrapers.BNESlug,
 	}
 }

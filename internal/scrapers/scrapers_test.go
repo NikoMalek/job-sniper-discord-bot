@@ -104,12 +104,15 @@ func TestRegistryAndPortalNames(t *testing.T) {
 	if got := DefaultRegistry().Get(TrabajandoSlug); got == nil || got.Source() != TrabajandoSource {
 		t.Fatalf("default registry must contain the Trabajando.com singleton: %v", got)
 	}
+	if got := DefaultRegistry().Get(FreehireSlug); got == nil || got.Source() != FreehireSource {
+		t.Fatalf("default registry must contain the Freehire singleton: %v", got)
+	}
 	if got := DefaultRegistry().Get(BNESlug); got == nil || got.Source() != BNESource {
 		t.Fatalf("default registry must contain the BNE singleton: %v", got)
 	}
-	if got := PortalNames([]string{GetOnBoardSlug, ChileTrabajosSlug, TrabajandoSlug, BNESlug}); len(got) != 4 ||
+	if got := PortalNames([]string{GetOnBoardSlug, ChileTrabajosSlug, TrabajandoSlug, FreehireSlug, BNESlug}); len(got) != 5 ||
 		got[0] != GetOnBoardSource || got[1] != ChileTrabajosSource ||
-		got[2] != TrabajandoSource || got[3] != BNESource {
+		got[2] != TrabajandoSource || got[3] != FreehireSource || got[4] != BNESource {
 		t.Fatalf("unexpected portal names: %v", got)
 	}
 }

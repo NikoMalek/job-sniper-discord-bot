@@ -435,6 +435,20 @@ func TestBNEScraperErrorPaths(t *testing.T) {
 		}
 	})
 
+	t.Run("canceled context mid-fetch propagates error", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		fetcher := &bneStubFetcher{
+			handler: func(_ int, _ httpclient.Request) (*httpclient.Response, error) {
+				cancel()
+				return nil, context.Canceled
+			},
+		}
+		scraper := newTestBNEScraper(fetcher, now)
+		if _, err := scraper.FetchJobs(ctx, []string{"python"}, "Chile", 24, nil); !errors.Is(err, context.Canceled) {
+			t.Fatalf("mid-fetch cancel err = %v, want context.Canceled", err)
+		}
+	})
+
 	t.Run("invalid maxAgeHours", func(t *testing.T) {
 		scraper := newTestBNEScraper(&bneStubFetcher{}, now)
 		for _, bad := range []float64{0, -1, math.NaN(), math.Inf(1)} {

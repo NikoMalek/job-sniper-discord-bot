@@ -1,7 +1,7 @@
 # Job Sniper Discord Bot
 
 Bot multi-servidor para detectar vacantes recientes de LinkedIn, ChileTrabajos,
-Computrabajo, Get on Board, FirstJob, Trabajando.com y BNE, y publicarlas en un canal de Discord.
+Computrabajo, Get on Board, FirstJob, Trabajando.com, Freehire y BNE, y publicarlas en un canal de Discord.
 
 ## Requisitos
 
@@ -79,14 +79,16 @@ El comportamiento actual es:
   Worker como fallback.
 - **Trabajando.com**: igual que LinkedIn, intenta directo y usa el Worker como
   fallback.
+- **Freehire**: igual que LinkedIn y Get on Board, intenta directo y usa el
+  Worker como fallback.
 - **BNE**: igual que LinkedIn, intenta directo y usa el Worker como fallback.
 
 El Worker reenvía peticiones `GET` y `POST` hacia los hosts permitidos y requiere
 un token compartido con el bot. `ALLOWED_HOSTS` acepta hosts exactos y
 comodines de subdominio como `*.computrabajo.com`, que cubre todos los países
 del portal. Para FirstJob se permiten `firstjob.me` y `www.firstjob.me`, para
-Get on Board `www.getonbrd.com`, para Trabajando.com `www.trabajando.cl` y para
-BNE `www.bne.cl`.
+Get on Board `www.getonbrd.com`, para Trabajando.com `www.trabajando.cl`, para
+Freehire `freehire.me` y para BNE `www.bne.cl`.
 
 ### Modos
 
@@ -105,6 +107,7 @@ BNE `www.bne.cl`.
 | Get on Board | `fallback` |
 | FirstJob | `fallback` |
 | Trabajando.com | `fallback` |
+| Freehire | `fallback` |
 | BNE | `fallback` |
 
 Solo se proxean los hosts permitidos por cada scraper (`PROXY_HOSTS`) y el
@@ -200,7 +203,7 @@ Comandos:
 - `/list-languages`: muestra los idiomas disponibles y los activos.
 - `/add-portal` y `/remove-portal`: activa o desactiva portales de empleo
   (`linkedin`, `chiletrabajos`, `computrabajo`, `getonbrd`, `firstjob`,
-  `trabajandocom`).
+  `trabajandocom`, `freehire`, `bne`).
   Cada servidor debe conservar al menos uno activo. `/add-portal` ofrece todos
   los portales disponibles y rechaza uno incompatible con las ubicaciones
   actuales, explicando cómo corregirlo. `/remove-portal` solo ofrece los
@@ -473,6 +476,26 @@ filtra por `max_age` antes de descargar cada detalle (`/api/ofertas/<id>`):
   las palabras clave (o sus alias) en el **título** antes de descargar cada
   detalle. Los límites están en `internal/scrapers/trabajandocom.go`.
 
+Freehire se activa con `/add-portal` (`freehire`) y **cubre cualquier país**
+(`freehire.me`), con foco en empleos tecnológicos y corporativos recopilados
+directamente desde sistemas ATS (Greenhouse, Lever, Ashby, Workday, etc.) y
+portales remotos:
+
+- Consulta su API pública `GET /api/v1/jobs/search` sin token, ordenada por
+  fecha exacta de publicación (`sort=posted_at`, en UTC), trayendo el resumen y
+  la descripción completa en la misma búsqueda (sin peticiones extra de
+  detalle).
+- Soporta filtros nativos de país por código ISO (`countries=cl`, etc., más
+  Centroamérica) y modalidad remota (`work_mode=remote`). Cuando se configura
+  una ciudad (por ejemplo `Santiago, Chile`), consulta por país en la API y
+  filtra por ciudad localmente (incluyendo ofertas sin ciudad informada y
+  remotas disponibles para ese país).
+- Descarta vacantes cerradas (`closed_at`) y avisos marcados como republicados
+  con frescura artificial (`reality.fake_freshness`).
+- Lee hasta 3 páginas de 50 resultados por keyword, deteniendo la paginación en
+  cuanto alcanza ofertas más antiguas que `max_age`. Los límites están en
+  `internal/scrapers/freehire.go`.
+
 BNE (Bolsa Nacional de Empleo) se activa con `/add-portal` (`bne`) y **solo
 cubre ofertas de Chile** (`www.bne.cl`). Consulta su API JSON pública
 (`POST /api/ofertas/busqueda`), que devuelve la descripción completa, empresa,
@@ -535,7 +558,7 @@ go run ./cmd/scrapetest
 
 Cambia el constructor (`NewChileTrabajosScraper`, `NewLinkedInScraper`,
 `NewComputrabajoScraper`, `NewGetOnBoardScraper`, `NewFirstJobScraper`,
-`NewTrabajandoScraper` o `NewBNEScraper`, cada uno con su `...Options{}` vacío), la ubicación, las keywords y la antigüedad en
+`NewTrabajandoScraper`, `NewFreehireScraper` o `NewBNEScraper`, cada uno con su `...Options{}` vacío), la ubicación, las keywords y la antigüedad en
 horas (cuarto argumento) según lo que quieras revisar. El último argumento son
 los IDs de avisos ya conocidos. FirstJob ignora la antigüedad porque el portal
 no publica fechas.

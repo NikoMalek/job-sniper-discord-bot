@@ -381,10 +381,13 @@ func (s *BNEScraper) FetchJobs(
 		"Accept-Language": "es-CL,es;q=0.9,en;q=0.8",
 	}
 
-	s.fetcher.BeginCycle()
+	transport := "direct"
+	if describer, ok := s.fetcher.(interface{ DescribeTransport() string }); ok {
+		transport = describer.DescribeTransport()
+	}
 	slog.Info(fmt.Sprintf(
-		"BNE transport: proxy fallback (region=%s cutoff=%s)",
-		bneRegionLabel(resolved.RegionID), cutoffDate,
+		"BNE transport: %s (region=%s cutoff=%s)",
+		transport, bneRegionLabel(resolved.RegionID), cutoffDate,
 	))
 
 	key := bneContext{
@@ -437,6 +440,13 @@ func bneRegionLabel(regionID int) string {
 }
 
 func (s *BNEScraper) now() time.Time { return s.clock().UTC() }
+
+// BeginCycle resets per-cycle HTTP transport state such as the circuit breaker.
+func (s *BNEScraper) BeginCycle() {
+	if s.fetcher != nil {
+		s.fetcher.BeginCycle()
+	}
+}
 
 func bneRetryCount(retries int) *int { return &retries }
 
@@ -603,7 +613,18 @@ func (s *BNEScraper) searchCandidates(
 				Retries: bneRetryCount(2),
 				Label:   fmt.Sprintf("search '%s' page %d", keyword, page+1),
 			})
-			if err != nil || response == nil {
+			if err != nil {
+				if ctx.Err() != nil {
+					return bneCandidateSet{}, 0, 0, false, fmt.Errorf("bne search: %w", ctx.Err())
+				}
+				slog.Warn(
+					"BNE search stopped for keyword at page",
+					"keyword", keyword, "page", page+1, "error", err,
+				)
+				complete = false
+				break
+			}
+			if response == nil {
 				slog.Warn(
 					"BNE search stopped for keyword at page",
 					"keyword", keyword, "page", page+1, "error", err,

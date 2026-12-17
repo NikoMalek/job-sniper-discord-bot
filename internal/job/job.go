@@ -11,6 +11,7 @@ type Job struct {
 	Location            string     `json:"location"`
 	URL                 string     `json:"url"`
 	Source              string     `json:"source"`
+	Origin              string     `json:"origin,omitempty"`
 	PublishedAt         string     `json:"published_at"`
 	CompanyLogoURL      string     `json:"company_logo_url"`
 	Description         string     `json:"description"`
