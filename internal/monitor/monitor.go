@@ -39,6 +39,8 @@ var portalSlugOrder = map[string]int{
 	"getonbrd":      4,
 	"trabajandocom": 5,
 	"freehire":      6,
+	"bne":           7,
+	"laborum":       8,
 }
 
 // Store is the narrow persistence contract used by the monitor.

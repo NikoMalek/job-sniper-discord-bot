@@ -1,0 +1,273 @@
+{
+  "regions": [
+    {
+      "slug": "chile|region-xv",
+      "label": "Arica y Parinacota",
+      "aliases": [
+        "R. Arica y Parinacota",
+        "Región de Arica y Parinacota",
+        "Región XV",
+        "Arica",
+        "Putre"
+      ]
+    },
+    {
+      "slug": "chile|region-i",
+      "label": "Tarapacá",
+      "aliases": [
+        "R. Tarapacá",
+        "Región de Tarapacá",
+        "Región I",
+        "Iquique",
+        "Alto Hospicio",
+        "Pozo Almonte"
+      ]
+    },
+    {
+      "slug": "chile|region-ii",
+      "label": "Antofagasta",
+      "aliases": [
+        "R. Antofagasta",
+        "Región de Antofagasta",
+        "Región II",
+        "Calama",
+        "Tocopilla",
+        "Mejillones"
+      ]
+    },
+    {
+      "slug": "chile|region-iii",
+      "label": "Atacama",
+      "aliases": [
+        "R. Atacama",
+        "Región de Atacama",
+        "Región III",
+        "Copiapó",
+        "Vallenar",
+        "Chañaral",
+        "Caldera"
+      ]
+    },
+    {
+      "slug": "chile|region-iv",
+      "label": "Coquimbo",
+      "aliases": [
+        "R. Coquimbo",
+        "Región de Coquimbo",
+        "Región IV",
+        "La Serena",
+        "Ovalle",
+        "Illapel"
+      ]
+    },
+    {
+      "slug": "chile|region-v",
+      "label": "Valparaíso",
+      "aliases": [
+        "R. Valparaíso",
+        "Región de Valparaíso",
+        "Región V",
+        "Viña del Mar",
+        "Quilpué",
+        "Villa Alemana",
+        "Concón",
+        "Quillota",
+        "San Antonio",
+        "Los Andes",
+        "San Felipe",
+        "La Ligua",
+        "Hanga Roa"
+      ]
+    },
+    {
+      "slug": "chile|region-metropolitana",
+      "label": "Región Metropolitana de Santiago",
+      "aliases": [
+        "R. Metropolitana de Santiago",
+        "Metropolitana de Santiago",
+        "Región Metropolitana",
+        "Metropolitana",
+        "RM",
+        "Santiago",
+        "Santiago de Chile",
+        "Providencia",
+        "Las Condes",
+        "Ñuñoa",
+        "Vitacura",
+        "La Reina",
+        "Peñalolén",
+        "Maipú",
+        "La Florida",
+        "Lo Barnechea",
+        "Macul",
+        "San Miguel",
+        "Independencia",
+        "Estación Central",
+        "Quinta Normal",
+        "Recoleta",
+        "Puente Alto",
+        "San Bernardo",
+        "Colina",
+        "Melipilla",
+        "Talagante",
+        "Pudahuel",
+        "Huechuraba",
+        "Quilicura",
+        "Renca",
+        "Cerrillos",
+        "San Joaquín",
+        "Conchalí",
+        "Lo Espejo",
+        "El Bosque",
+        "La Cisterna",
+        "La Granja",
+        "San Ramón",
+        "Lo Prado",
+        "Cerro Navia",
+        "Pedro Aguirre Cerda",
+        "Padre Hurtado",
+        "Peñaflor",
+        "Buin",
+        "Paine",
+        "Lampa"
+      ]
+    },
+    {
+      "slug": "chile|region-vi",
+      "label": "O'Higgins",
+      "aliases": [
+        "R. Lib. Gral. Bdo. O'Higgins",
+        "Región de O'Higgins",
+        "Libertador General Bernardo O'Higgins",
+        "Región VI",
+        "Rancagua",
+        "San Fernando",
+        "Pichilemu",
+        "Machalí",
+        "Rengo",
+        "Santa Cruz"
+      ]
+    },
+    {
+      "slug": "chile|region-vii",
+      "label": "Maule",
+      "aliases": [
+        "R. Maule",
+        "Región del Maule",
+        "Región VII",
+        "Talca",
+        "Curicó",
+        "Linares",
+        "Cauquenes",
+        "Constitución"
+      ]
+    },
+    {
+      "slug": "chile|region-xvi",
+      "label": "Ñuble",
+      "aliases": [
+        "R. Ñuble",
+        "Región de Ñuble",
+        "Región XVI",
+        "Chillán",
+        "San Carlos",
+        "Bulnes",
+        "Quirihue"
+      ]
+    },
+    {
+      "slug": "chile|region-viii",
+      "label": "Biobío",
+      "aliases": [
+        "Bío Bío",
+        "R. Biobío",
+        "Región del Biobío",
+        "Región VIII",
+        "Concepción",
+        "Talcahuano",
+        "Los Ángeles",
+        "Coronel",
+        "San Pedro de la Paz",
+        "Chiguayante",
+        "Hualpén",
+        "Lebu",
+        "Tomé",
+        "Lota"
+      ]
+    },
+    {
+      "slug": "chile|region-ix",
+      "label": "La Araucanía",
+      "aliases": [
+        "R. La Araucanía",
+        "Región de La Araucanía",
+        "Región IX",
+        "Araucanía",
+        "Temuco",
+        "Angol",
+        "Padre Las Casas",
+        "Villarrica",
+        "Pucón",
+        "Lautaro",
+        "Victoria"
+      ]
+    },
+    {
+      "slug": "chile|region-xiv",
+      "label": "Los Ríos",
+      "aliases": [
+        "R. Los Ríos",
+        "Región de Los Ríos",
+        "Región XIV",
+        "Valdivia",
+        "La Unión",
+        "Río Bueno",
+        "Panguipulli"
+      ]
+    },
+    {
+      "slug": "chile|region-x",
+      "label": "Los Lagos",
+      "aliases": [
+        "R. Los Lagos",
+        "Región de Los Lagos",
+        "Región X",
+        "Puerto Montt",
+        "Osorno",
+        "Puerto Varas",
+        "Castro",
+        "Ancud",
+        "Quellón",
+        "Chaitén"
+      ]
+    },
+    {
+      "slug": "chile|region-xi",
+      "label": "Aysén",
+      "aliases": [
+        "R. Aysén",
+        "Región de Aysén",
+        "Región XI",
+        "Aisén",
+        "Coyhaique",
+        "Puerto Aysén",
+        "Chile Chico",
+        "Cochrane"
+      ]
+    },
+    {
+      "slug": "chile|region-xii",
+      "label": "Magallanes y Antártica Chilena",
+      "aliases": [
+        "R. Magallanes y Antártica Chilena",
+        "Región de Magallanes",
+        "Región XII",
+        "Magallanes",
+        "Punta Arenas",
+        "Puerto Natales",
+        "Porvenir",
+        "Puerto Williams"
+      ]
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # Portales y datos
 
-Referencia interna de los siete portales y de los catálogos JSON editables. El
+Referencia interna de los nueve portales y de los catálogos JSON editables. El
 comportamiento visible para el usuario (comandos, cobertura narrada, formatos de
 ubicación) está en [README.md](../README.md); aquí va el detalle para tocar código.
 
@@ -39,6 +39,8 @@ type Scraper interface {
 | `firstjob` | FirstJob | Catálogo: `CL PE CO MX AR EC CAM` | `fallback` | `firstJobMaxPages=3`, `firstJobMaxDetails=25` | **Sin fechas**: ignora `max_age`, deduplica por `knownJobIDs`; filtra por `country[]`/`region[]`, no por ciudad |
 | `trabajandocom` | Trabajando.com | Solo `CL` | `fallback` | `trabajandoMaxPages=3`, `trabajandoMaxDetails=25` (15/página) | API `/api/searchjob` ordenada por fecha (`America/Santiago`); exige keyword en el **título** antes del detalle; filtro remoto nativo `jornadas=9` |
 | `freehire` | Freehire | Todos (`nil`) | `fallback` | `freehireMaxPages=3` (50/página) | API pública `GET https://freehire.me/api/v1/jobs/search` sin token (`sort=posted_at`, `countries`, `work_mode=remote`); descarta cerradas y `fake_freshness`; ciudad filtrada localmente |
+| `bne` | BNE | Solo `CL` | `fallback` | `bneMaxPages=3` (20/página, sin detalles extra) | API pública `POST /api/ofertas/busqueda` en `www.bne.cl` con descripción completa en búsqueda; filtra por región (`idsRegion`) y fecha calendario (`America/Santiago`, sin hora) |
+| `laborum` | Laborum | Solo `CL` | `fallback` | `laborumMaxPages=3` (20/página, sin detalles extra) | API pública `POST /api/avisos/searchV2` (`x-site-id: BMCL`) ordenada por fecha (`sort=RECIENTES`, `America/Santiago`); descripción y logo incluidos; filtro remoto nativo `modalidad_trabajo=remoto` y región por `provincia` |
 
 Constantes de slug/fuente/proxy viven al inicio de cada archivo en `internal/scrapers/`
 (`<Portal>Slug`, `<Portal>Source`, `<Portal>ProxyMode`, `<Portal>ProxyHost(s)`).
@@ -55,6 +57,8 @@ Se embeben con `//go:embed *.json` y los valida `data.Load`
 | `computrabajo_locations.json` | `computrabajo.go` | `default_country` (def. `CL`) y `countries` por código: `label`, `subdomain`, `aliases`, `locations[]` con `slug` **exacto**, `label`, `region`, `city`, `aliases` |
 | `firstjob_locations.json` | `firstjob.go` | `default_country` y `countries` por código: `label`, `country_id` exacto, `aliases`, `regions[]` (`id` exacto, `label`, `aliases`); `CAM` sin regiones, con `countries_covered`/`country_codes_covered` |
 | `trabajando_locations.json` | `trabajando.go` | `regions[]` de Chile: `id` exacto (param. `region`), `label`, `aliases` de ciudades/comunas → región |
+| `bne_locations.json` | `bne.go` | `regions[]` de Chile: `id` numérico exacto (`idsRegion`), `label`, `aliases` de ciudades/comunas → región |
+| `laborum_locations.json` | `laborum.go` | `regions[]` de Chile: `slug` exacto (`provincia`, ej. `chile\|region-metropolitana`), `label`, `aliases` de ciudades/comunas → región |
 | `keyword_aliases.json` | `keywords.go` | Alias de palabras clave para matching (p. ej. variantes de roles) |
 | `blacklist_keyword_alias_groups.json` | `keywords.go` | Grupos de alias para `/add-blacklist-keyword` con `incluir_alias` |
 
