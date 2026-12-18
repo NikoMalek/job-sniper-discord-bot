@@ -680,6 +680,75 @@ func TestFetchPostBodyWithRetryAndFallbackProxy(t *testing.T) {
 	}
 }
 
+func TestFetchPostBodyWithFallbackProxy(t *testing.T) {
+	var directCalls atomic.Int32
+	direct := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		directCalls.Add(1)
+		if r.Method != http.MethodPost {
+			t.Errorf("direct method = %q, want POST", r.Method)
+		}
+		raw, _ := io.ReadAll(r.Body)
+		if string(raw) != `{"query":"python"}` {
+			t.Errorf("direct body = %q", string(raw))
+		}
+		if r.URL.Query().Get("page") != "0" {
+			t.Errorf("direct page = %q, want 0", r.URL.Query().Get("page"))
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer direct.Close()
+
+	var fallbackCalls atomic.Int32
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fallbackCalls.Add(1)
+		if r.Method != http.MethodPost {
+			t.Errorf("fallback method = %q, want POST", r.Method)
+		}
+		if got := r.Header.Get("X-Proxy-Token"); got != "fallback-secret" {
+			t.Errorf("X-Proxy-Token = %q, want fallback-secret", got)
+		}
+		if got := r.Header.Get("x-site-id"); got != "BMCL" {
+			t.Errorf("x-site-id = %q, want BMCL", got)
+		}
+		target := r.URL.Query().Get("url")
+		if !strings.Contains(target, "page=0") || !strings.Contains(target, "sort=RECIENTES") {
+			t.Errorf("fallback target url = %q, want params encoded inside url", target)
+		}
+		raw, _ := io.ReadAll(r.Body)
+		if string(raw) != `{"query":"python"}` {
+			t.Errorf("fallback body = %q", string(raw))
+		}
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer fallback.Close()
+
+	client, _ := newTestClient(t, direct, Options{
+		Source:     "Laborum",
+		ProxyMode:  "off",
+		ProxyHosts: []string{"127.0.0.1"},
+		LookupEnv: envLookup(map[string]string{
+			"FALLBACK_PROXY_URL":   fallback.URL,
+			"FALLBACK_PROXY_TOKEN": "fallback-secret",
+		}),
+	})
+	resp, err := client.Fetch(context.Background(), Request{
+		Method:  http.MethodPost,
+		URL:     direct.URL + "/api/avisos/searchV2",
+		Params:  map[string]string{"page": "0", "sort": "RECIENTES"},
+		Headers: map[string]string{"Content-Type": "application/json", "x-site-id": "BMCL"},
+		Body:    []byte(`{"query":"python"}`),
+	})
+	if err != nil {
+		t.Fatalf("Fetch() unexpected error: %v", err)
+	}
+	if resp.Text() != `{"ok":true}` {
+		t.Fatalf("body = %q, want {\"ok\":true}", resp.Text())
+	}
+	if directCalls.Load() != 1 || fallbackCalls.Load() != 1 {
+		t.Fatalf("calls = direct %d fallback %d, want 1 and 1", directCalls.Load(), fallbackCalls.Load())
+	}
+}
+
 func TestFetchPostFallsBackWhenWorkerReturns405(t *testing.T) {
 	var workerCalls, fallbackCalls atomic.Int32
 

@@ -89,6 +89,7 @@ func TestBuildJobsEmbedSourceStyles(t *testing.T) {
 		{"Trabajando.com", trabajandoColor, trabajandoIcon},
 		{"Freehire", freehireColor, freehireIcon},
 		{"BNE", bneColor, bneIcon},
+		{"Laborum", laborumColor, laborumIcon},
 		{"Desconocido", blurpleColor, ""},
 	}
 	for _, test := range tests {

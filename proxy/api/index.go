@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -9,8 +10,8 @@ import (
 	"time"
 )
 
-const defaultAllowedHosts = "www.chiletrabajos.cl,www.linkedin.com,cl.linkedin.com,*.computrabajo.com,firstjob.me,www.firstjob.me,www.getonbrd.com,www.trabajando.cl,freehire.me,www.bne.cl"
-const defaultPostAllowedHosts = "www.bne.cl"
+const defaultAllowedHosts = "www.chiletrabajos.cl,www.linkedin.com,cl.linkedin.com,*.computrabajo.com,firstjob.me,www.firstjob.me,www.getonbrd.com,www.trabajando.cl,freehire.me,www.bne.cl,www.laborum.cl"
+const defaultPostAllowedHosts = "www.bne.cl,www.laborum.cl"
 
 func isHostInList(host, raw string) bool {
 	host = strings.ToLower(strings.TrimSpace(host))
@@ -71,6 +72,21 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 
 	client := &http.Client{
 		Timeout: 15 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if req.URL == nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") || req.URL.Hostname() == "" {
+				return errors.New("invalid redirect URL")
+			}
+			if !isAllowedHost(req.URL.Hostname()) {
+				return errors.New("redirect host not allowed")
+			}
+			if req.Method == http.MethodPost && !isPostAllowedHost(req.URL.Hostname()) {
+				return errors.New("POST redirect not allowed for host")
+			}
+			return nil
+		},
 	}
 
 	method := http.MethodGet
@@ -111,6 +127,13 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 	}
 	if ct := r.Header.Get("Content-Type"); ct != "" && method == http.MethodPost {
 		req.Header.Set("Content-Type", ct)
+	}
+	if method == http.MethodPost {
+		for _, header := range []string{"X-Site-Id", "X-Pre-Session-Token", "Origin", "Referer"} {
+			if value := r.Header.Get(header); value != "" {
+				req.Header.Set(header, value)
+			}
+		}
 	}
 	req.Header.Set("Accept-Language", "es-CL,es;q=0.9,en;q=0.8")
 	req.Header.Set("Sec-Ch-Ua", `"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"`)

@@ -56,6 +56,9 @@ func TestLoadEmbeddedCatalogs(t *testing.T) {
 	if got := len(catalog.BNE().Regions); got != 16 {
 		t.Errorf("len(BNE().Regions) = %d, want 16", got)
 	}
+	if got := len(catalog.Laborum().Regions); got != 16 {
+		t.Errorf("len(Laborum().Regions) = %d, want 16", got)
+	}
 	if len(catalog.KeywordAliases()) == 0 {
 		t.Error("KeywordAliases() is empty")
 	}
@@ -274,6 +277,44 @@ func TestParseBNEValidation(t *testing.T) {
 			_, err := parseBNECatalog([]byte(tt.raw))
 			if err == nil || err.Error() != tt.wantErr {
 				t.Fatalf("parseBNECatalog() error = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestParseLaborumValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		raw     string
+		wantErr string
+	}{
+		{
+			name:    "empty regions",
+			raw:     `{"regions":[]}`,
+			wantErr: "laborum_locations.json: regions list is empty",
+		},
+		{
+			name:    "empty region slug",
+			raw:     `{"regions":[{"slug":"  ","label":"Metropolitana"}]}`,
+			wantErr: "laborum_locations.json: invalid region slug: \"\"",
+		},
+		{
+			name:    "duplicate region slug",
+			raw:     `{"regions":[{"slug":"chile|region-metropolitana","label":"A"},{"slug":"chile|region-metropolitana","label":"B"}]}`,
+			wantErr: "laborum_locations.json: duplicate region slug: \"chile|region-metropolitana\"",
+		},
+		{
+			name:    "empty label",
+			raw:     `{"regions":[{"slug":"chile|region-metropolitana","label":"  "}]}`,
+			wantErr: "laborum_locations.json: empty label for region slug \"chile|region-metropolitana\"",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := parseLaborumCatalog([]byte(tt.raw))
+			if err == nil || err.Error() != tt.wantErr {
+				t.Fatalf("parseLaborumCatalog() error = %v, want %q", err, tt.wantErr)
 			}
 		})
 	}
