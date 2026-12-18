@@ -703,15 +703,100 @@ func TestEmpleosPublicosExternalIDsAndOverlongTitle(t *testing.T) {
 		t.Errorf("expected full cargo text + summary in description, got: %q", overlong.Job.Description)
 	}
 
-	// External URL with ?i= must not collide with native Empleos Públicos IDs.
+	// External URL with ?i= must not collide with native Empleos Públicos IDs,
+	// and specific external URLs keep a stable ID even if the title changes.
 	extWithI, ok4 := epRecordFromItem(map[string]any{
 		"Cargo":        "Analista Externo",
 		"Fecha Inicio": "11/12/2026 0:00:00",
 		"url":          "https://externo.gob.cl/aviso?i=145567",
 	})
-	if !ok4 || !strings.HasPrefix(extWithI.Job.ID, "ext-") {
-		t.Errorf("external ?i= URL should use ext- hash ID, got ok=%v id=%q", ok4, extWithI.Job.ID)
+	extRenamed, ok5 := epRecordFromItem(map[string]any{
+		"Cargo":        "Analista de Datos",
+		"Fecha Inicio": "11/12/2026 0:00:00",
+		"url":          "https://externo.gob.cl/aviso?i=145567",
+	})
+	if !ok4 || !ok5 || !strings.HasPrefix(extWithI.Job.ID, "ext-") {
+		t.Errorf("external ?i= URL should use ext- hash ID, got ok4=%v ok5=%v id=%q", ok4, ok5, extWithI.Job.ID)
 	}
+	if extWithI.Job.ID != extRenamed.Job.ID {
+		t.Errorf("specific external URL ID changed on title rename: %q != %q", extWithI.Job.ID, extRenamed.Job.ID)
+	}
+}
+
+func TestEmpleosPublicosSharedDetailBudgetAndCircuitError(t *testing.T) {
+	now := time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)
+
+	t.Run("detail budget is shared across locations within a single cycle", func(t *testing.T) {
+		makeSearch := func(prefix int) []byte {
+			items := make([]map[string]any, 0, epPageSize)
+			for i := 0; i < epPageSize; i++ {
+				id := prefix*100 + i + 1
+				items = append(items, map[string]any{
+					"Cargo":        "Profesional TI",
+					"Ministerio":   "Ministerio de Hacienda",
+					"Fecha Inicio": "12/12/2026 0:00:00",
+					"url":          "https://www.empleospublicos.cl/pub/convocatorias/convpostularavisoTrabajo.aspx?i=" + time.Duration(id).String(),
+				})
+			}
+			raw, _ := json.Marshal(epSearchPage{Total: epPageSize, Data: items})
+			return raw
+		}
+
+		var detailCalls atomic.Int32
+		fetcher := &epStubFetcher{
+			handler: func(_ int, req httpclient.Request) (*httpclient.Response, error) {
+				if req.URL == epSearchURL {
+					switch {
+					case req.Params["q"] == "redes":
+						return &httpclient.Response{StatusCode: http.StatusOK, Body: makeSearch(3)}, nil
+					case req.Params["region"] == "Región de Valparaíso":
+						return &httpclient.Response{StatusCode: http.StatusOK, Body: makeSearch(2)}, nil
+					default:
+						return &httpclient.Response{StatusCode: http.StatusOK, Body: makeSearch(1)}, nil
+					}
+				}
+				detailCalls.Add(1)
+				return &httpclient.Response{StatusCode: http.StatusOK, Body: []byte(`<html><body><div class="detail-template__subsection"><h3>Objetivo</h3><p>Texto.</p></div></body></html>`)}, nil
+			},
+		}
+		scraper := newTestEPScraper(fetcher, now)
+		scraper.BeginCycle()
+
+		jobs1, err1 := scraper.FetchJobs(context.Background(), []string{"ti"}, "Santiago, Chile", 24, nil)
+		jobs2, err2 := scraper.FetchJobs(context.Background(), []string{"ti"}, "Valparaíso, Chile", 24, nil)
+		if err1 != nil || err2 != nil {
+			t.Fatalf("FetchJobs errors: err1=%v err2=%v", err1, err2)
+		}
+		if len(jobs1) != epPageSize || len(jobs2) != epPageSize {
+			t.Fatalf("expected all notices returned even after budget exhausted: got %d and %d", len(jobs1), len(jobs2))
+		}
+		if got := int(detailCalls.Load()); got != epMaxDetails {
+			t.Fatalf("detail calls across cycle = %d, want %d", got, epMaxDetails)
+		}
+
+		// BeginCycle resets the detail budget for the next cycle.
+		scraper.BeginCycle()
+		if _, err := scraper.FetchJobs(context.Background(), []string{"redes"}, "Chile", 24, nil); err != nil {
+			t.Fatalf("next cycle FetchJobs error: %v", err)
+		}
+		if got := int(detailCalls.Load()); got <= epMaxDetails {
+			t.Fatalf("expected BeginCycle to reset detail budget, total detail calls = %d", got)
+		}
+	})
+
+	t.Run("circuit opened mid-search propagates firstErr when no pages succeeded", func(t *testing.T) {
+		fetcher := &epStubFetcher{}
+		fetcher.handler = func(_ int, _ httpclient.Request) (*httpclient.Response, error) {
+			fetcher.mu.Lock()
+			fetcher.circuitOpen = true
+			fetcher.mu.Unlock()
+			return nil, errors.New("connection refused")
+		}
+		scraper := newTestEPScraper(fetcher, now)
+		if _, err := scraper.FetchJobs(context.Background(), []string{"python", "golang"}, "Chile", 24, nil); err == nil {
+			t.Fatal("expected firstErr when circuit opens after first keyword fails with 0 valid pages")
+		}
+	})
 }
 
 func TestEmpleosPublicosDetailDescriptionSeparatesBlocksAndStripsScripts(t *testing.T) {

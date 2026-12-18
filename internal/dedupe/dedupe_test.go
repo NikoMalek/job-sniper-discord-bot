@@ -69,6 +69,17 @@ func TestSameURLIgnoringTrackingParamsIsGrouped(t *testing.T) {
 	assertGroups(t, GroupJobs([]job.Job{first, second}), [][]string{{"1", "2"}})
 }
 
+func TestSharedGenericLandingURLDoesNotMergeDistinctJobs(t *testing.T) {
+	first := makeJob("ext-1", "Auxiliar de Enfermería Centro Médico", "Carabineros de Chile", "Empleos Públicos", "https://postulaciones.carabineros.cl/", "")
+	second := makeJob("ext-2", "Operador de Calderas Servicios Generales", "Carabineros de Chile", "Empleos Públicos", "https://postulaciones.carabineros.cl/", "")
+	assertGroups(t, GroupJobs([]job.Job{first, second}), [][]string{{"ext-1"}, {"ext-2"}})
+
+	// Even a shared non-root page from the same portal with distinct IDs and titles stays separate.
+	third := makeJob("ext-3", "Analista de Sistemas", "Ministerio X", "Empleos Públicos", "https://postulaciones.ejemplo.gob.cl/concursos", "")
+	fourth := makeJob("ext-4", "Encargado de Finanzas", "Ministerio X", "Empleos Públicos", "https://postulaciones.ejemplo.gob.cl/concursos", "")
+	assertGroups(t, GroupJobs([]job.Job{third, fourth}), [][]string{{"ext-3"}, {"ext-4"}})
+}
+
 func TestSameJobOnTwoPortalsIsGrouped(t *testing.T) {
 	first := makeJob("1", "", "Acme SpA", "", "", description)
 	second := makeJob("2", "", "Acme", "Computrabajo", "", description)

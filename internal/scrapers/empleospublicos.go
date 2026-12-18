@@ -207,6 +207,7 @@ type EmpleosPublicosScraper struct {
 	searchCalls        map[epContext]*epSearchCall
 	detailCache        map[string]epDetailEntry
 	detailOrder        []string
+	cycleDetails       int
 	onSingleflightWait func()
 }
 
@@ -452,7 +453,7 @@ func (s *EmpleosPublicosScraper) FetchJobs(
 				if desc != "" {
 					enriched.Description = epCombineDescription(desc, enriched.Description)
 				}
-			} else if !s.fetcher.CircuitOpen() && fetchedDetails < epMaxDetails {
+			} else if !s.fetcher.CircuitOpen() && s.reserveDetailSlot() {
 				detailResp, detailErr := s.fetcher.Fetch(ctx, httpclient.Request{
 					URL:     enriched.URL,
 					Headers: headers,
@@ -486,11 +487,24 @@ func (s *EmpleosPublicosScraper) FetchJobs(
 	return results, nil
 }
 
-// BeginCycle resets per-cycle transport state on the underlying fetcher.
+// BeginCycle resets per-cycle transport state and the shared detail budget.
 func (s *EmpleosPublicosScraper) BeginCycle() {
+	s.mu.Lock()
+	s.cycleDetails = 0
+	s.mu.Unlock()
 	if s.fetcher != nil {
 		s.fetcher.BeginCycle()
 	}
+}
+
+func (s *EmpleosPublicosScraper) reserveDetailSlot() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cycleDetails >= epMaxDetails {
+		return false
+	}
+	s.cycleDetails++
+	return true
 }
 
 func (s *EmpleosPublicosScraper) now() time.Time { return s.clock().UTC() }
@@ -703,6 +717,9 @@ func (s *EmpleosPublicosScraper) searchCandidates(
 					"retained", len(candidates.Records),
 				)
 				complete = false
+				if pagesFetched == 0 && firstErr != nil {
+					return epCandidateSet{}, 0, 0, false, firstErr
+				}
 				return candidates, pagesFetched, foundCount, complete, nil
 			}
 
@@ -943,8 +960,17 @@ func epExtractID(parsed *url.URL, concurso, title, company, publishedDate string
 	if concurso != "" {
 		return "adp-" + concurso
 	}
-	raw := strings.ToLower(parsed.Host) + parsed.Path + "?" + parsed.RawQuery +
-		"|" + strings.ToLower(title) + "|" + strings.ToLower(company) + "|" + publishedDate
+	trimmedPath := strings.TrimRight(parsed.Path, "/")
+	isSpecificURL := trimmedPath != "" || strings.TrimSpace(parsed.RawQuery) != ""
+	var raw string
+	if isSpecificURL {
+		// Keep ID stable across minor title edits when the URL identifies a specific vacancy.
+		raw = strings.ToLower(parsed.Host) + trimmedPath + "?" + parsed.RawQuery
+	} else {
+		// Disambiguate distinct DIFUSION notices sharing a generic landing URL.
+		raw = strings.ToLower(parsed.Host) + "/" +
+			"|" + strings.ToLower(title) + "|" + strings.ToLower(company) + "|" + publishedDate
+	}
 	sum := sha256.Sum256([]byte(raw))
 	return "ext-" + hex.EncodeToString(sum[:8])
 }
