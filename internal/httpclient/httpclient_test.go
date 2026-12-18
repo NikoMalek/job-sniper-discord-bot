@@ -610,3 +610,193 @@ func TestNewReplayFetcherMissingFixtureFile(t *testing.T) {
 		t.Fatal("NewReplayFetcher() error = nil, want an error")
 	}
 }
+
+func TestFetchPostBodyWithRetryAndFallbackProxy(t *testing.T) {
+	var directCalls atomic.Int32
+	direct := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		directCalls.Add(1)
+		if r.Method != http.MethodPost {
+			t.Errorf("direct method = %q, want POST", r.Method)
+		}
+		raw, _ := io.ReadAll(r.Body)
+		if string(raw) != `{"textoBusqueda":"python"}` {
+			t.Errorf("direct body = %q", string(raw))
+		}
+		if r.URL.Query().Get("page") != "0" {
+			t.Errorf("direct page = %q, want 0", r.URL.Query().Get("page"))
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer direct.Close()
+
+	var fallbackCalls atomic.Int32
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fallbackCalls.Add(1)
+		if r.Method != http.MethodPost {
+			t.Errorf("fallback method = %q, want POST", r.Method)
+		}
+		if got := r.Header.Get("X-Proxy-Token"); got != "fallback-secret" {
+			t.Errorf("X-Proxy-Token = %q, want fallback-secret", got)
+		}
+		if got := r.Header.Get("Content-Type"); got != "application/json" {
+			t.Errorf("Content-Type = %q, want application/json", got)
+		}
+		target := r.URL.Query().Get("url")
+		if !strings.Contains(target, "page=0") || !strings.Contains(target, "size=20") {
+			t.Errorf("fallback target url = %q, want page=0 and size=20 inside url", target)
+		}
+		raw, _ := io.ReadAll(r.Body)
+		if string(raw) != `{"textoBusqueda":"python"}` {
+			t.Errorf("fallback body = %q", string(raw))
+		}
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer fallback.Close()
+
+	client, _ := newTestClient(t, direct, Options{
+		Source:     "BNE",
+		ProxyMode:  "off",
+		ProxyHosts: []string{"127.0.0.1"},
+		LookupEnv: envLookup(map[string]string{
+			"FALLBACK_PROXY_URL":   fallback.URL,
+			"FALLBACK_PROXY_TOKEN": "fallback-secret",
+		}),
+	})
+	resp, err := client.Fetch(context.Background(), Request{
+		Method:  http.MethodPost,
+		URL:     direct.URL + "/api/ofertas/busqueda",
+		Params:  map[string]string{"page": "0", "size": "20"},
+		Headers: map[string]string{"Content-Type": "application/json"},
+		Body:    []byte(`{"textoBusqueda":"python"}`),
+	})
+	if err != nil {
+		t.Fatalf("Fetch() unexpected error: %v", err)
+	}
+	if resp.Text() != `{"ok":true}` {
+		t.Fatalf("body = %q, want {\"ok\":true}", resp.Text())
+	}
+	if directCalls.Load() != 1 || fallbackCalls.Load() != 1 {
+		t.Fatalf("calls = direct %d fallback %d, want 1 and 1", directCalls.Load(), fallbackCalls.Load())
+	}
+}
+
+func TestFetchPostBodyWithFallbackProxy(t *testing.T) {
+	var directCalls atomic.Int32
+	direct := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		directCalls.Add(1)
+		if r.Method != http.MethodPost {
+			t.Errorf("direct method = %q, want POST", r.Method)
+		}
+		raw, _ := io.ReadAll(r.Body)
+		if string(raw) != `{"query":"python"}` {
+			t.Errorf("direct body = %q", string(raw))
+		}
+		if r.URL.Query().Get("page") != "0" {
+			t.Errorf("direct page = %q, want 0", r.URL.Query().Get("page"))
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer direct.Close()
+
+	var fallbackCalls atomic.Int32
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fallbackCalls.Add(1)
+		if r.Method != http.MethodPost {
+			t.Errorf("fallback method = %q, want POST", r.Method)
+		}
+		if got := r.Header.Get("X-Proxy-Token"); got != "fallback-secret" {
+			t.Errorf("X-Proxy-Token = %q, want fallback-secret", got)
+		}
+		if got := r.Header.Get("x-site-id"); got != "BMCL" {
+			t.Errorf("x-site-id = %q, want BMCL", got)
+		}
+		target := r.URL.Query().Get("url")
+		if !strings.Contains(target, "page=0") || !strings.Contains(target, "sort=RECIENTES") {
+			t.Errorf("fallback target url = %q, want params encoded inside url", target)
+		}
+		raw, _ := io.ReadAll(r.Body)
+		if string(raw) != `{"query":"python"}` {
+			t.Errorf("fallback body = %q", string(raw))
+		}
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer fallback.Close()
+
+	client, _ := newTestClient(t, direct, Options{
+		Source:     "Laborum",
+		ProxyMode:  "off",
+		ProxyHosts: []string{"127.0.0.1"},
+		LookupEnv: envLookup(map[string]string{
+			"FALLBACK_PROXY_URL":   fallback.URL,
+			"FALLBACK_PROXY_TOKEN": "fallback-secret",
+		}),
+	})
+	resp, err := client.Fetch(context.Background(), Request{
+		Method:  http.MethodPost,
+		URL:     direct.URL + "/api/avisos/searchV2",
+		Params:  map[string]string{"page": "0", "sort": "RECIENTES"},
+		Headers: map[string]string{"Content-Type": "application/json", "x-site-id": "BMCL"},
+		Body:    []byte(`{"query":"python"}`),
+	})
+	if err != nil {
+		t.Fatalf("Fetch() unexpected error: %v", err)
+	}
+	if resp.Text() != `{"ok":true}` {
+		t.Fatalf("body = %q, want {\"ok\":true}", resp.Text())
+	}
+	if directCalls.Load() != 1 || fallbackCalls.Load() != 1 {
+		t.Fatalf("calls = direct %d fallback %d, want 1 and 1", directCalls.Load(), fallbackCalls.Load())
+	}
+}
+
+func TestFetchPostFallsBackWhenWorkerReturns405(t *testing.T) {
+	var workerCalls, fallbackCalls atomic.Int32
+
+	direct := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer direct.Close()
+
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		workerCalls.Add(1)
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}))
+	defer worker.Close()
+
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fallbackCalls.Add(1)
+		raw, _ := io.ReadAll(r.Body)
+		if string(raw) != `{"textoBusqueda":"go"}` {
+			t.Errorf("fallback body = %q", string(raw))
+		}
+		_, _ = io.WriteString(w, `{"via":"vercel"}`)
+	}))
+	defer fallback.Close()
+
+	client, _ := newTestClient(t, direct, Options{
+		Source:     "BNE",
+		ProxyMode:  "fallback",
+		ProxyHosts: []string{"127.0.0.1"},
+		LookupEnv: envLookup(map[string]string{
+			"JOB_PROXY_URL":        worker.URL,
+			"JOB_PROXY_TOKEN":      "worker-secret",
+			"FALLBACK_PROXY_URL":   fallback.URL,
+			"FALLBACK_PROXY_TOKEN": "fallback-secret",
+		}),
+	})
+	resp, err := client.Fetch(context.Background(), Request{
+		Method:  http.MethodPost,
+		URL:     direct.URL + "/api/ofertas/busqueda",
+		Headers: map[string]string{"Content-Type": "application/json"},
+		Body:    []byte(`{"textoBusqueda":"go"}`),
+	})
+	if err != nil {
+		t.Fatalf("Fetch() unexpected error: %v", err)
+	}
+	if resp.Text() != `{"via":"vercel"}` {
+		t.Fatalf("body = %q, want {\"via\":\"vercel\"}", resp.Text())
+	}
+	if workerCalls.Load() != 1 || fallbackCalls.Load() != 1 {
+		t.Fatalf("calls = worker %d fallback %d, want 1 and 1", workerCalls.Load(), fallbackCalls.Load())
+	}
+}

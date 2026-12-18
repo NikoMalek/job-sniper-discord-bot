@@ -47,7 +47,8 @@ func parseEmpleosPublicosCatalog(raw []byte) (EmpleosPublicosCatalog, error) {
 				"%s: invalid region value: %q", empleosPublicosLocationsFile, value,
 			)
 		}
-		if _, exists := seenValues[value]; exists {
+		valueKey := strings.ToLower(value)
+		if _, exists := seenValues[valueKey]; exists {
 			return EmpleosPublicosCatalog{}, fmt.Errorf(
 				"%s: duplicate region value: %q", empleosPublicosLocationsFile, value,
 			)
@@ -57,7 +58,7 @@ func parseEmpleosPublicosCatalog(raw []byte) (EmpleosPublicosCatalog, error) {
 				"%s: empty label for region value %q", empleosPublicosLocationsFile, value,
 			)
 		}
-		seenValues[value] = struct{}{}
+		seenValues[valueKey] = struct{}{}
 		catalog.Regions = append(catalog.Regions, EmpleosPublicosRegion{
 			Value:   value,
 			Label:   label,

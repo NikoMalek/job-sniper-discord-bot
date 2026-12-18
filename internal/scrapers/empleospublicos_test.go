@@ -20,6 +20,7 @@ type epStubFetcher struct {
 	mu          sync.Mutex
 	calls       []httpclient.Request
 	circuitOpen bool
+	beginCycles int
 	handler     func(call int, req httpclient.Request) (*httpclient.Response, error)
 }
 
@@ -35,7 +36,12 @@ func (f *epStubFetcher) Fetch(_ context.Context, req httpclient.Request) (*httpc
 	return handler(call, req)
 }
 
-func (f *epStubFetcher) BeginCycle() {}
+func (f *epStubFetcher) BeginCycle() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.beginCycles++
+	f.circuitOpen = false
+}
 
 func (f *epStubFetcher) CircuitOpen() bool {
 	f.mu.Lock()
@@ -278,78 +284,240 @@ func TestEmpleosPublicosFetchJobsParsesEnrichesAndFilters(t *testing.T) {
 
 func TestEmpleosPublicosPaginationAndCaching(t *testing.T) {
 	now := time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)
-	current := now
-	started := make(chan struct{})
-	release := make(chan struct{})
-	var calls atomic.Int32
+	loc := time.FixedZone("America/Santiago", -3*60*60)
 
-	fetcher := &epStubFetcher{
-		handler: func(_ int, req httpclient.Request) (*httpclient.Response, error) {
-			if calls.Add(1) == 1 {
-				close(started)
-				<-release
-			}
-			body, _ := json.Marshal(epSearchPage{
-				Total: 1,
-				Data: []map[string]any{{
-					"Cargo":        "Analista de Datos",
+	singleItemBody, _ := json.Marshal(epSearchPage{
+		Total: 1,
+		Data: []map[string]any{{
+			"Cargo":        "Analista de Datos",
+			"Ministerio":   "Ministerio de Hacienda",
+			"Región":       "Región Metropolitana de Santiago",
+			"Ciudad":       "Santiago",
+			"Fecha Inicio": "12/12/2026 0:00:00",
+			"url":          "https://adp.serviciocivil.cl/concursos-spl/opencms/convocatoria/ADP-1",
+			"concurso":     "ADP-1",
+		}},
+	})
+
+	t.Run("singleflight deduplicates concurrent callers", func(t *testing.T) {
+		started := make(chan struct{})
+		waiting := make(chan struct{})
+		release := make(chan struct{})
+		firstDone := make(chan struct{})
+		var calls atomic.Int32
+		var waitOnce sync.Once
+
+		fetcher := &epStubFetcher{
+			handler: func(_ int, _ httpclient.Request) (*httpclient.Response, error) {
+				if calls.Add(1) == 1 {
+					close(started)
+					<-release
+				}
+				return &httpclient.Response{StatusCode: http.StatusOK, Body: singleItemBody}, nil
+			},
+		}
+
+		scraper := NewEmpleosPublicosScraper(EmpleosPublicosOptions{
+			Fetcher:    fetcher,
+			Clock:      func() time.Time { return now },
+			CacheClock: func() time.Time { return now },
+			Sleep:      epNoopSleep,
+			Random:     func() float64 { return 0.5 },
+			Location:   loc,
+		})
+		scraper.onSingleflightWait = func() {
+			waitOnce.Do(func() { close(waiting) })
+		}
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		errs := make([]error, 2)
+		counts := make([]int, 2)
+		go func() {
+			defer wg.Done()
+			defer close(firstDone)
+			jobs, err := scraper.FetchJobs(context.Background(), []string{"datos"}, "Chile", 24, nil)
+			errs[0], counts[0] = err, len(jobs)
+		}()
+
+		select {
+		case <-started:
+		case <-firstDone:
+			t.Fatalf("first FetchJobs returned before reaching fetcher (err=%v)", errs[0])
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for first FetchJobs to reach fetcher")
+		}
+
+		go func() {
+			defer wg.Done()
+			jobs, err := scraper.FetchJobs(context.Background(), []string{"datos"}, "Chile", 24, nil)
+			errs[1], counts[1] = err, len(jobs)
+		}()
+
+		select {
+		case <-waiting:
+		case <-time.After(2 * time.Second):
+			close(release)
+			t.Fatal("timed out waiting for second FetchJobs to join singleflight")
+		}
+		close(release)
+		wg.Wait()
+
+		if errs[0] != nil || errs[1] != nil || counts[0] != 1 || counts[1] != 1 || calls.Load() != 1 {
+			t.Fatalf("singleflight failed: errs=%v counts=%v calls=%d", errs, counts, calls.Load())
+		}
+	})
+
+	t.Run("singleflight retries when leader context cancels", func(t *testing.T) {
+		started := make(chan struct{})
+		waiting := make(chan struct{})
+		firstDone := make(chan struct{})
+		var calls atomic.Int32
+		var waitOnce sync.Once
+
+		ctxA, cancelA := context.WithCancel(context.Background())
+		defer cancelA()
+
+		fetcher := &epStubFetcher{
+			handler: func(call int, _ httpclient.Request) (*httpclient.Response, error) {
+				calls.Add(1)
+				if call == 1 {
+					close(started)
+					<-ctxA.Done()
+					return nil, ctxA.Err()
+				}
+				return &httpclient.Response{StatusCode: http.StatusOK, Body: singleItemBody}, nil
+			},
+		}
+
+		scraper := NewEmpleosPublicosScraper(EmpleosPublicosOptions{
+			Fetcher:    fetcher,
+			Clock:      func() time.Time { return now },
+			CacheClock: func() time.Time { return now },
+			Sleep:      epNoopSleep,
+			Random:     func() float64 { return 0.5 },
+			Location:   loc,
+		})
+		scraper.onSingleflightWait = func() {
+			waitOnce.Do(func() { close(waiting) })
+		}
+
+		var errA, errB error
+		var jobsBCount int
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			defer close(firstDone)
+			_, errA = scraper.FetchJobs(ctxA, []string{"datos"}, "Chile", 24, nil)
+		}()
+
+		select {
+		case <-started:
+		case <-firstDone:
+			t.Fatalf("caller A finished before reaching fetcher (err=%v)", errA)
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for caller A")
+		}
+
+		go func() {
+			defer wg.Done()
+			jobs, err := scraper.FetchJobs(context.Background(), []string{"datos"}, "Chile", 24, nil)
+			errB, jobsBCount = err, len(jobs)
+		}()
+
+		select {
+		case <-waiting:
+		case <-time.After(2 * time.Second):
+			cancelA()
+			t.Fatal("timed out waiting for caller B to join singleflight")
+		}
+		cancelA()
+		wg.Wait()
+
+		if !errors.Is(errA, context.Canceled) {
+			t.Fatalf("caller A err = %v, want context.Canceled", errA)
+		}
+		if errB != nil || jobsBCount != 1 || calls.Load() != 2 {
+			t.Fatalf("caller B should retry and succeed: err=%v jobs=%d calls=%d", errB, jobsBCount, calls.Load())
+		}
+	})
+
+	t.Run("cache hit within TTL and refresh after expiration", func(t *testing.T) {
+		current := now
+		var calls atomic.Int32
+		fetcher := &epStubFetcher{
+			handler: func(_ int, _ httpclient.Request) (*httpclient.Response, error) {
+				calls.Add(1)
+				return &httpclient.Response{StatusCode: http.StatusOK, Body: singleItemBody}, nil
+			},
+		}
+		scraper := NewEmpleosPublicosScraper(EmpleosPublicosOptions{
+			Fetcher:    fetcher,
+			Clock:      func() time.Time { return current },
+			CacheClock: func() time.Time { return current },
+			Sleep:      epNoopSleep,
+			Random:     func() float64 { return 0.5 },
+			Location:   loc,
+		})
+
+		jobs, err := scraper.FetchJobs(context.Background(), []string{"datos"}, "Chile", 24, nil)
+		if err != nil || len(jobs) != 1 || calls.Load() != 1 {
+			t.Fatalf("initial fetch: jobs=%d err=%v calls=%d", len(jobs), err, calls.Load())
+		}
+		jobs, err = scraper.FetchJobs(context.Background(), []string{"datos"}, "Chile", 24, nil)
+		if err != nil || len(jobs) != 1 || calls.Load() != 1 {
+			t.Fatalf("expected cache hit: jobs=%d err=%v calls=%d", len(jobs), err, calls.Load())
+		}
+		current = current.Add(epSearchTTL + time.Second)
+		jobs, err = scraper.FetchJobs(context.Background(), []string{"datos"}, "Chile", 24, nil)
+		if err != nil || len(jobs) != 1 || calls.Load() != 2 {
+			t.Fatalf("expected cache miss after TTL: jobs=%d err=%v calls=%d", len(jobs), err, calls.Load())
+		}
+	})
+
+	t.Run("multi-keyword overlapping page 1 continues to page 2", func(t *testing.T) {
+		makePage := func(startID, total int) []byte {
+			items := make([]map[string]any, 0, epPageSize)
+			for i := 0; i < epPageSize; i++ {
+				id := startID + i
+				items = append(items, map[string]any{
+					"Cargo":        "Ingeniero de Sistemas",
 					"Ministerio":   "Ministerio de Hacienda",
 					"Región":       "Región Metropolitana de Santiago",
 					"Ciudad":       "Santiago",
 					"Fecha Inicio": "12/12/2026 0:00:00",
-					"url":          "https://adp.serviciocivil.cl/concursos-spl/opencms/convocatoria/ADP-1",
-					"concurso":     "ADP-1",
-				}},
-			})
-			return &httpclient.Response{StatusCode: http.StatusOK, Body: body}, nil
-		},
-	}
+					"url":          "https://adp.serviciocivil.cl/concursos-spl/opencms/convocatoria/ADP-" + string(rune('A'+i)) + "-" + time.Duration(id).String(),
+					"concurso":     "ADP-" + time.Duration(id).String(),
+				})
+			}
+			raw, _ := json.Marshal(epSearchPage{Total: total, Data: items})
+			return raw
+		}
 
-	loc := time.FixedZone("America/Santiago", -3*60*60)
-	scraper := NewEmpleosPublicosScraper(EmpleosPublicosOptions{
-		Fetcher:    fetcher,
-		Clock:      func() time.Time { return current },
-		CacheClock: func() time.Time { return current },
-		Sleep:      epNoopSleep,
-		Random:     func() float64 { return 0.5 },
-		Location:   loc,
+		fetcher := &epStubFetcher{
+			handler: func(_ int, req httpclient.Request) (*httpclient.Response, error) {
+				switch {
+				case req.Params["q"] == "ingeniero" && req.Params["page"] == "1":
+					return &httpclient.Response{StatusCode: http.StatusOK, Body: makePage(1, 20)}, nil
+				case req.Params["q"] == "sistemas" && req.Params["page"] == "1":
+					return &httpclient.Response{StatusCode: http.StatusOK, Body: makePage(1, 40)}, nil
+				case req.Params["q"] == "sistemas" && req.Params["page"] == "2":
+					return &httpclient.Response{StatusCode: http.StatusOK, Body: makePage(101, 40)}, nil
+				default:
+					return &httpclient.Response{StatusCode: http.StatusOK, Body: []byte(`{"total":40,"data":[]}`)}, nil
+				}
+			},
+		}
+		scraper := newTestEPScraper(fetcher, now)
+		jobs, err := scraper.FetchJobs(context.Background(), []string{"ingeniero", "sistemas"}, "Chile", 24, nil)
+		if err != nil {
+			t.Fatalf("FetchJobs() unexpected error: %v", err)
+		}
+		if len(jobs) != 40 {
+			t.Fatalf("len(jobs) = %d, want 40 (page 2 of second keyword must not be skipped)", len(jobs))
+		}
 	})
-
-	var wg sync.WaitGroup
-	wg.Add(2)
-	errs := make([]error, 2)
-	counts := make([]int, 2)
-	go func() {
-		defer wg.Done()
-		jobs, err := scraper.FetchJobs(context.Background(), []string{"datos"}, "Chile", 24, nil)
-		errs[0], counts[0] = err, len(jobs)
-	}()
-	<-started
-	go func() {
-		defer wg.Done()
-		jobs, err := scraper.FetchJobs(context.Background(), []string{"datos"}, "Chile", 24, nil)
-		errs[1], counts[1] = err, len(jobs)
-	}()
-	time.Sleep(10 * time.Millisecond)
-	close(release)
-	wg.Wait()
-
-	if errs[0] != nil || errs[1] != nil || counts[0] != 1 || counts[1] != 1 || calls.Load() != 1 {
-		t.Fatalf("singleflight failed: errs=%v counts=%v calls=%d", errs, counts, calls.Load())
-	}
-
-	// Cache hit within TTL.
-	jobs, err := scraper.FetchJobs(context.Background(), []string{"datos"}, "Chile", 24, nil)
-	if err != nil || len(jobs) != 1 || calls.Load() != 1 {
-		t.Fatalf("expected cache hit: jobs=%d err=%v calls=%d", len(jobs), err, calls.Load())
-	}
-
-	// Cache expires after TTL.
-	current = current.Add(epSearchTTL + time.Second)
-	jobs, err = scraper.FetchJobs(context.Background(), []string{"datos"}, "Chile", 24, nil)
-	if err != nil || len(jobs) != 1 || calls.Load() != 2 {
-		t.Fatalf("expected cache miss after TTL: jobs=%d err=%v calls=%d", len(jobs), err, calls.Load())
-	}
 }
 
 func TestEmpleosPublicosErrorPaths(t *testing.T) {
@@ -382,32 +550,117 @@ func TestEmpleosPublicosErrorPaths(t *testing.T) {
 		}
 	})
 
-	t.Run("non-200 and invalid JSON do not cache", func(t *testing.T) {
+	t.Run("non-200, invalid JSON and missing data return error and do not cache", func(t *testing.T) {
 		attempt := 0
 		fetcher := &epStubFetcher{
 			handler: func(_ int, _ httpclient.Request) (*httpclient.Response, error) {
 				attempt++
-				if attempt == 1 {
+				switch attempt {
+				case 1:
 					return &httpclient.Response{StatusCode: http.StatusServiceUnavailable}, nil
+				case 2:
+					return &httpclient.Response{StatusCode: http.StatusOK, Body: []byte(`{invalid`)}, nil
+				case 3:
+					return &httpclient.Response{StatusCode: http.StatusOK, Body: []byte(`{}`)}, nil
+				default:
+					return &httpclient.Response{StatusCode: http.StatusOK, Body: []byte(`{"total":0,"data":[]}`)}, nil
 				}
-				return &httpclient.Response{StatusCode: http.StatusOK, Body: []byte(`{invalid`)}, nil
 			},
 		}
 		scraper := newTestEPScraper(fetcher, now)
-		if jobs, err := scraper.FetchJobs(context.Background(), []string{"datos"}, "Chile", 24, nil); err != nil || len(jobs) != 0 {
-			t.Fatalf("first call: jobs=%d err=%v", len(jobs), err)
+		for step := 1; step <= 3; step++ {
+			if _, err := scraper.FetchJobs(context.Background(), []string{"datos"}, "Chile", 24, nil); err == nil {
+				t.Fatalf("attempt %d: expected error when no valid page was fetched", step)
+			}
 		}
-		if jobs, err := scraper.FetchJobs(context.Background(), []string{"datos"}, "Chile", 24, nil); err != nil || len(jobs) != 0 || attempt != 2 {
-			t.Fatalf("second call should retry: jobs=%d err=%v attempt=%d", len(jobs), err, attempt)
+		if jobs, err := scraper.FetchJobs(context.Background(), []string{"datos"}, "Chile", 24, nil); err != nil || len(jobs) != 0 {
+			t.Fatalf("attempt 4 (valid empty): jobs=%d err=%v", len(jobs), err)
+		}
+		if attempt != 4 {
+			t.Fatalf("attempt = %d, want 4", attempt)
+		}
+		if jobs, err := scraper.FetchJobs(context.Background(), []string{"datos"}, "Chile", 24, nil); err != nil || len(jobs) != 0 || attempt != 4 {
+			t.Fatalf("attempt 5 (cached empty): jobs=%d err=%v attempt=%d", len(jobs), err, attempt)
 		}
 	})
 
-	t.Run("circuit open stops immediately", func(t *testing.T) {
+	t.Run("partial delivery succeeds when page 1 succeeds and page 2 fails", func(t *testing.T) {
+		items := make([]map[string]any, 0, epPageSize)
+		for i := 0; i < epPageSize; i++ {
+			items = append(items, map[string]any{
+				"Cargo":        "Analista TI",
+				"Ministerio":   "Ministerio de Hacienda",
+				"Fecha Inicio": "12/12/2026 0:00:00",
+				"url":          "https://adp.serviciocivil.cl/concursos-spl/opencms/convocatoria/P1-" + time.Duration(i).String(),
+				"concurso":     "P1-" + time.Duration(i).String(),
+			})
+		}
+		page1, _ := json.Marshal(epSearchPage{Total: 40, Data: items})
+
+		fetcher := &epStubFetcher{
+			handler: func(_ int, req httpclient.Request) (*httpclient.Response, error) {
+				if req.Params["page"] == "1" {
+					return &httpclient.Response{StatusCode: http.StatusOK, Body: page1}, nil
+				}
+				return &httpclient.Response{StatusCode: http.StatusServiceUnavailable}, nil
+			},
+		}
+		scraper := newTestEPScraper(fetcher, now)
+		jobs, err := scraper.FetchJobs(context.Background(), []string{"datos"}, "Chile", 24, nil)
+		if err != nil || len(jobs) != epPageSize {
+			t.Fatalf("partial delivery: jobs=%d err=%v, want %d and nil", len(jobs), err, epPageSize)
+		}
+	})
+
+	t.Run("circuit open stops immediately without BeginCycle reset", func(t *testing.T) {
 		fetcher := &epStubFetcher{circuitOpen: true}
 		scraper := newTestEPScraper(fetcher, now)
 		jobs, err := scraper.FetchJobs(context.Background(), []string{"datos"}, "Chile", 24, nil)
 		if err != nil || len(jobs) != 0 || fetcher.callCount() != 0 {
 			t.Fatalf("circuit open: jobs=%d err=%v calls=%d", len(jobs), err, fetcher.callCount())
+		}
+		if !fetcher.CircuitOpen() || fetcher.beginCycles != 0 {
+			t.Fatalf("FetchJobs must not reset circuit breaker: circuitOpen=%v beginCycles=%d", fetcher.CircuitOpen(), fetcher.beginCycles)
+		}
+		scraper.BeginCycle()
+		if fetcher.CircuitOpen() || fetcher.beginCycles != 1 {
+			t.Fatalf("BeginCycle must delegate to fetcher: circuitOpen=%v beginCycles=%d", fetcher.CircuitOpen(), fetcher.beginCycles)
+		}
+	})
+
+	t.Run("mid-fetch cancellation propagates in search and detail fetch", func(t *testing.T) {
+		ctxSearch, cancelSearch := context.WithCancel(context.Background())
+		searchFetcher := &epStubFetcher{
+			handler: func(_ int, _ httpclient.Request) (*httpclient.Response, error) {
+				cancelSearch()
+				return nil, context.Canceled
+			},
+		}
+		if _, err := newTestEPScraper(searchFetcher, now).FetchJobs(ctxSearch, []string{"datos"}, "Chile", 24, nil); !errors.Is(err, context.Canceled) {
+			t.Fatalf("search cancel err = %v, want context.Canceled", err)
+		}
+
+		ctxDetail, cancelDetail := context.WithCancel(context.Background())
+		searchBody, _ := json.Marshal(epSearchPage{
+			Total: 1,
+			Data: []map[string]any{{
+				"Cargo":        "Ingeniero TI",
+				"Ministerio":   "Ministerio de Hacienda",
+				"Fecha Inicio": "12/12/2026 0:00:00",
+				"url":          "https://www.empleospublicos.cl/pub/convocatorias/convpostularavisoTrabajo.aspx?i=99901",
+			}},
+		})
+		detailFetcher := &epStubFetcher{
+			handler: func(_ int, req httpclient.Request) (*httpclient.Response, error) {
+				if req.URL == epSearchURL {
+					return &httpclient.Response{StatusCode: http.StatusOK, Body: searchBody}, nil
+				}
+				cancelDetail()
+				return nil, context.Canceled
+			},
+		}
+		if _, err := newTestEPScraper(detailFetcher, now).FetchJobs(ctxDetail, []string{"datos"}, "Chile", 24, nil); !errors.Is(err, context.Canceled) {
+			t.Fatalf("detail cancel err = %v, want context.Canceled", err)
 		}
 	})
 }
@@ -448,5 +701,24 @@ func TestEmpleosPublicosExternalIDsAndOverlongTitle(t *testing.T) {
 	}
 	if !strings.Contains(overlong.Job.Description, longCargo) || !strings.Contains(overlong.Job.Description, "Ministerio de Educación") {
 		t.Errorf("expected full cargo text + summary in description, got: %q", overlong.Job.Description)
+	}
+
+	// External URL with ?i= must not collide with native Empleos Públicos IDs.
+	extWithI, ok4 := epRecordFromItem(map[string]any{
+		"Cargo":        "Analista Externo",
+		"Fecha Inicio": "11/12/2026 0:00:00",
+		"url":          "https://externo.gob.cl/aviso?i=145567",
+	})
+	if !ok4 || !strings.HasPrefix(extWithI.Job.ID, "ext-") {
+		t.Errorf("external ?i= URL should use ext- hash ID, got ok=%v id=%q", ok4, extWithI.Job.ID)
+	}
+}
+
+func TestEmpleosPublicosDetailDescriptionSeparatesBlocksAndStripsScripts(t *testing.T) {
+	raw := `<div class="detail-template__subsection"><h3>Objetivo del cargo</h3><ul><li>Gestionar proyectos</li><li>Coordinar equipos</li></ul><p>Soporte<br/>Continuo</p><script>alert(1)</script><style>.x{}</style></div>`
+	got := epParseDetailDescription(raw)
+	want := "Gestionar proyectos\nCoordinar equipos\nSoporte\nContinuo"
+	if got != want {
+		t.Errorf("epParseDetailDescription() = %q, want %q", got, want)
 	}
 }

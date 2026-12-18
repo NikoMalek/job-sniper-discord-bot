@@ -3,8 +3,8 @@
  *
  * The bot uses this Worker when it cannot reach a portal directly, or as a
  * fallback after a portal rate-limits the server's IP. It only forwards GET
- * requests to hosts listed in ALLOWED_HOSTS, so it cannot be abused as an
- * open proxy.
+ * and POST requests to hosts listed in ALLOWED_HOSTS, so it cannot be abused
+ * as an open proxy.
  *
  * Setup (Cloudflare dashboard -> Workers & Pages -> Create -> Worker):
  *   1. Paste this file as the Worker code.
@@ -12,7 +12,7 @@
  *      with a long random value.
  *   3. Optional: add a variable ALLOWED_HOSTS with a comma-separated list of
  *      hosts (defaults to ChileTrabajos + LinkedIn + Computrabajo + FirstJob +
- *      Get on Board + Trabajando.com + Empleos Públicos).
+ *      Get on Board + Trabajando.com + Freehire + BNE + Laborum + Empleos Públicos).
  *      Entries may be exact hosts or subdomain wildcards such as
  *      "*.computrabajo.com".
  *   4. Deploy. The Worker URL is https://<name>.<subdomain>.workers.dev.
@@ -28,10 +28,20 @@
 
 const ORIGIN_SCHEME = "https";
 const DEFAULT_ALLOWED_HOSTS =
-  "www.chiletrabajos.cl,www.linkedin.com,cl.linkedin.com,*.computrabajo.com,firstjob.me,www.firstjob.me,www.getonbrd.com,www.trabajando.cl,www.empleospublicos.cl";
+  "www.chiletrabajos.cl,www.linkedin.com,cl.linkedin.com,*.computrabajo.com,firstjob.me,www.firstjob.me,www.getonbrd.com,www.trabajando.cl,freehire.me,www.bne.cl,www.laborum.cl,www.empleospublicos.cl";
+const DEFAULT_POST_ALLOWED_HOSTS = "www.bne.cl,www.laborum.cl";
 const UPSTREAM_TIMEOUT_MS = 25_000;
+const MAX_REDIRECTS = 10;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const HOST_PATTERN = /^[a-z0-9.-]+$/;
-const FORWARDED_HEADERS = ["user-agent", "accept", "accept-language", "referer"];
+const FORWARDED_HEADERS = ["user-agent", "accept", "accept-language"];
+const POST_FORWARDED_HEADERS = [
+  "content-type",
+  "x-site-id",
+  "x-pre-session-token",
+  "origin",
+  "referer",
+];
 
 function text(status, message) {
   return new Response(message + "\n", {
@@ -51,6 +61,14 @@ function allowedHosts(env) {
     .filter(Boolean);
 }
 
+function postAllowedHosts(env) {
+  const raw = env.POST_ALLOWED_HOSTS || DEFAULT_POST_ALLOWED_HOSTS;
+  return raw
+    .split(",")
+    .map((host) => host.trim().toLowerCase())
+    .filter(Boolean);
+}
+
 // An entry is either an exact host or a subdomain wildcard such as
 // "*.computrabajo.com".
 function isAllowedHost(host, allowed) {
@@ -64,7 +82,7 @@ function isAllowedHost(host, allowed) {
 
 export default {
   async fetch(request, env) {
-    if (request.method !== "GET") {
+    if (request.method !== "GET" && request.method !== "POST") {
       return text(405, "method not allowed");
     }
 
@@ -87,28 +105,99 @@ export default {
     if (!HOST_PATTERN.test(host)) {
       return text(400, "invalid X-Target-Host");
     }
-    if (!isAllowedHost(host, allowedHosts(env))) {
+    const allowed = allowedHosts(env);
+    if (!isAllowedHost(host, allowed)) {
       return text(403, "host not allowed: " + host);
     }
-
-    const target = ORIGIN_SCHEME + "://" + host + url.pathname + url.search;
+    const postAllowed = postAllowedHosts(env);
+    if (request.method === "POST" && !isAllowedHost(host, postAllowed)) {
+      return text(403, "POST not allowed for host: " + host);
+    }
 
     const headers = new Headers();
-    for (const name of FORWARDED_HEADERS) {
+    const forwarded =
+      request.method === "POST"
+        ? [...FORWARDED_HEADERS, ...POST_FORWARDED_HEADERS]
+        : FORWARDED_HEADERS;
+    for (const name of forwarded) {
       const value = request.headers.get(name);
       if (value) {
         headers.set(name, value);
       }
     }
+    if (request.method === "GET" && host === "www.empleospublicos.cl") {
+      const referer = request.headers.get("referer");
+      if (referer && referer.startsWith("https://www.empleospublicos.cl/")) {
+        headers.set("referer", referer);
+      }
+    }
+
+    let currentURL = ORIGIN_SCHEME + "://" + host + url.pathname + url.search;
+    let currentMethod = request.method;
+    let currentBody;
+    if (currentMethod === "POST") {
+      currentBody = await request.arrayBuffer();
+    }
 
     let upstream;
     try {
-      upstream = await fetch(target, {
-        method: "GET",
-        headers,
-        redirect: "follow",
-        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-      });
+      const signal = AbortSignal.timeout(UPSTREAM_TIMEOUT_MS);
+      for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
+        const fetchInit = {
+          method: currentMethod,
+          headers,
+          redirect: "manual",
+          signal,
+        };
+        if (currentMethod === "POST" && currentBody !== undefined) {
+          fetchInit.body = currentBody;
+        }
+        upstream = await fetch(currentURL, fetchInit);
+        if (!REDIRECT_STATUSES.has(upstream.status)) {
+          break;
+        }
+        const location = upstream.headers.get("location");
+        if (!location) {
+          break;
+        }
+        if (redirects === MAX_REDIRECTS) {
+          await upstream.body?.cancel();
+          return text(502, "too many redirects");
+        }
+        let nextURL;
+        try {
+          nextURL = new URL(location, currentURL);
+        } catch {
+          await upstream.body?.cancel();
+          return text(502, "invalid redirect location");
+        }
+        if (nextURL.protocol !== "https:" && nextURL.protocol !== "http:") {
+          await upstream.body?.cancel();
+          return text(403, "redirect protocol not allowed");
+        }
+        const nextHost = nextURL.hostname.toLowerCase();
+        if (!HOST_PATTERN.test(nextHost) || !isAllowedHost(nextHost, allowed)) {
+          await upstream.body?.cancel();
+          return text(403, "redirect host not allowed: " + nextHost);
+        }
+        if (upstream.status === 301 || upstream.status === 302 || upstream.status === 303) {
+          if (currentMethod === "POST") {
+            currentMethod = "GET";
+            currentBody = undefined;
+            for (const name of POST_FORWARDED_HEADERS) {
+              headers.delete(name);
+            }
+          }
+        } else if (currentMethod === "POST" && !isAllowedHost(nextHost, postAllowed)) {
+          await upstream.body?.cancel();
+          return text(403, "POST redirect not allowed for host: " + nextHost);
+        }
+        if (nextHost !== "www.empleospublicos.cl" && currentMethod === "GET") {
+          headers.delete("referer");
+        }
+        await upstream.body?.cancel();
+        currentURL = nextURL.toString();
+      }
     } catch (error) {
       return text(502, "upstream error: " + (error && error.message));
     }

@@ -104,11 +104,21 @@ func TestRegistryAndPortalNames(t *testing.T) {
 	if got := DefaultRegistry().Get(TrabajandoSlug); got == nil || got.Source() != TrabajandoSource {
 		t.Fatalf("default registry must contain the Trabajando.com singleton: %v", got)
 	}
+	if got := DefaultRegistry().Get(FreehireSlug); got == nil || got.Source() != FreehireSource {
+		t.Fatalf("default registry must contain the Freehire singleton: %v", got)
+	}
+	if got := DefaultRegistry().Get(BNESlug); got == nil || got.Source() != BNESource {
+		t.Fatalf("default registry must contain the BNE singleton: %v", got)
+	}
+	if got := DefaultRegistry().Get(LaborumSlug); got == nil || got.Source() != LaborumSource {
+		t.Fatalf("default registry must contain the Laborum singleton: %v", got)
+	}
 	if got := DefaultRegistry().Get(EmpleosPublicosSlug); got == nil || got.Source() != EmpleosPublicosSource {
 		t.Fatalf("default registry must contain the Empleos Públicos singleton: %v", got)
 	}
-	if got := PortalNames([]string{GetOnBoardSlug, ChileTrabajosSlug, TrabajandoSlug, EmpleosPublicosSlug}); len(got) != 4 ||
-		got[0] != GetOnBoardSource || got[1] != ChileTrabajosSource || got[2] != TrabajandoSource || got[3] != EmpleosPublicosSource {
+	if got := PortalNames([]string{GetOnBoardSlug, ChileTrabajosSlug, TrabajandoSlug, FreehireSlug, BNESlug, LaborumSlug, EmpleosPublicosSlug}); len(got) != 7 ||
+		got[0] != GetOnBoardSource || got[1] != ChileTrabajosSource ||
+		got[2] != TrabajandoSource || got[3] != FreehireSource || got[4] != BNESource || got[5] != LaborumSource || got[6] != EmpleosPublicosSource {
 		t.Fatalf("unexpected portal names: %v", got)
 	}
 }

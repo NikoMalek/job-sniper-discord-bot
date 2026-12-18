@@ -16,6 +16,8 @@ const (
 	computrabajoLocationsFile       = "computrabajo_locations.json"
 	firstJobLocationsFile           = "firstjob_locations.json"
 	trabajandoLocationsFile         = "trabajando_locations.json"
+	bneLocationsFile                = "bne_locations.json"
+	laborumLocationsFile            = "laborum_locations.json"
 	empleosPublicosLocationsFile    = "empleospublicos_locations.json"
 	keywordAliasesFile              = "keyword_aliases.json"
 	blacklistKeywordAliasGroupsFile = "blacklist_keyword_alias_groups.json"
@@ -30,6 +32,8 @@ type Catalog struct {
 	computrabajo    ComputrabajoCatalog
 	firstJob        FirstJobCatalog
 	trabajando      TrabajandoCatalog
+	bne             BNECatalog
+	laborum         LaborumCatalog
 	empleosPublicos EmpleosPublicosCatalog
 	keywordAliases  map[string][]string
 	blacklistGroups [][]string
@@ -45,6 +49,8 @@ func Load(ctx context.Context) (*Catalog, error) {
 		computrabajoLocationsFile,
 		firstJobLocationsFile,
 		trabajandoLocationsFile,
+		bneLocationsFile,
+		laborumLocationsFile,
 		empleosPublicosLocationsFile,
 		keywordAliasesFile,
 		blacklistKeywordAliasGroupsFile,
@@ -79,6 +85,10 @@ func Load(ctx context.Context) (*Catalog, error) {
 			catalog.firstJob, err = parseFirstJobCatalog(raw)
 		case trabajandoLocationsFile:
 			catalog.trabajando, err = parseTrabajandoCatalog(raw)
+		case bneLocationsFile:
+			catalog.bne, err = parseBNECatalog(raw)
+		case laborumLocationsFile:
+			catalog.laborum, err = parseLaborumCatalog(raw)
 		case empleosPublicosLocationsFile:
 			catalog.empleosPublicos, err = parseEmpleosPublicosCatalog(raw)
 		case keywordAliasesFile:
@@ -132,6 +142,16 @@ func (c *Catalog) FirstJob() FirstJobCatalog {
 // Trabajando returns the Trabajando.com location catalog.
 func (c *Catalog) Trabajando() TrabajandoCatalog {
 	return c.trabajando
+}
+
+// BNE returns the BNE (bne.cl) location catalog.
+func (c *Catalog) BNE() BNECatalog {
+	return c.bne
+}
+
+// Laborum returns the Laborum.cl location catalog.
+func (c *Catalog) Laborum() LaborumCatalog {
+	return c.laborum
 }
 
 // EmpleosPublicos returns the Empleos Públicos location catalog.

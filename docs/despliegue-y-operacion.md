@@ -59,8 +59,10 @@ Hay dos capas complementarias: un proxy principal en Cloudflare Workers y un pro
 
 ### Proxy principal: Cloudflare Worker
 
-`worker/job-sniper-proxy.js` es un Worker de Cloudflare que reenvía `GET` hacia los
+`worker/job-sniper-proxy.js` es un Worker de Cloudflare que reenvía `GET` y `POST` hacia los
 hosts permitidos, para servidores cuya IP no llega a un portal o es bloqueada/rate-limited.
+
+> **Orden de despliegue al actualizar:** desplegar el bot **no** actualiza el Worker de Cloudflare (`worker/job-sniper-proxy.js`) ni el proxy de respaldo en Vercel (`proxy/api/index.go`). Antes de habilitar BNE, Laborum o Empleos Públicos, actualiza y despliega primero **cada proxy que use el bot** (Worker y/o Vercel), incluso si ya soportaban `POST` para BNE/Laborum, porque versiones anteriores rechazan los hosts nuevos (si un Worker antiguo responde `405`, el cliente igualmente intenta caer al proxy de respaldo en Vercel si está configurado y actualizado).
 
 Puesta en marcha (resumen; el detalle completo está en los comentarios del propio archivo):
 
@@ -68,12 +70,12 @@ Puesta en marcha (resumen; el detalle completo está en los comentarios del prop
 2. Settings → Variables and Secrets: agregar el Secret `PROXY_TOKEN` con un valor largo y aleatorio.
 3. Opcional: variable `ALLOWED_HOSTS` (separada por comas; exacta o comodín de subdominio
    `*.computrabajo.com`). Por defecto cubre ChileTrabajos, LinkedIn, Computrabajo,
-   FirstJob, Get on Board, Trabajando.com y Empleos Públicos.
+   FirstJob, Get on Board, Trabajando.com, Freehire, BNE, Laborum y Empleos Públicos. **Importante:** cualquier lista personalizada no vacía en `ALLOWED_HOSTS` o `POST_ALLOWED_HOSTS` **reemplaza** (no complementa) su respectiva lista predeterminada de forma independiente. Si personalizas `ALLOWED_HOSTS`, debe incluir `www.bne.cl`, `www.laborum.cl` y `www.empleospublicos.cl` para esos portales; si personalizas `POST_ALLOWED_HOSTS` (por defecto `www.bne.cl,www.laborum.cl`), también debe incluir `www.laborum.cl` para aceptar peticiones `POST` de Laborum (y `www.bne.cl` para BNE).
 4. Desplegar; la URL es `https://<nombre>.<subdominio>.workers.dev`. Comprobar con `curl https://<worker>/__health` → `ok`.
 5. En el bot: `JOB_PROXY_URL=https://<worker>`, `JOB_PROXY_TOKEN=<mismo valor>` y `JOB_PROXY_MODE` vacío (automático) u `off`/`fallback`/`always` para forzar.
 
-El bot envía `X-Proxy-Token` y `X-Target-Host`; el Worker valida ambos, solo acepta
-`GET`, reenvía path y query sin cambios y tiene un timeout upstream de 25 s. Solo se
+El bot envía `X-Proxy-Token` y `X-Target-Host`; el Worker valida ambos, acepta
+`GET` y `POST`, reenvía path y query sin cambios y tiene un timeout upstream de 25 s. Solo se
 proxian los hosts declarados por cada scraper (`PROXY_HOSTS` en `internal/scrapers/`):
 si el Worker no está configurado (falta URL o token), todo va directo. Como detalle heredado, `proxyBase`/`proxyToken` aceptan los alias `CHILETRABAJOS_PROXY_URL`/`CHILETRABAJOS_PROXY_TOKEN` cuando las variables `JOB_PROXY_*` están vacías; prefiere siempre las `JOB_PROXY_*`.
 
@@ -82,7 +84,7 @@ Modos por portal:
 | Portal | Modo por defecto (`JOB_PROXY_MODE` vacío) |
 |---|---|
 | ChileTrabajos | `always` |
-| LinkedIn, Computrabajo, Get on Board, FirstJob, Trabajando.com, Empleos Públicos | `fallback` |
+| LinkedIn, Computrabajo, Get on Board, FirstJob, Trabajando.com, Freehire, BNE, Laborum, Empleos Públicos | `fallback` |
 
 Nota: si el proxy de respaldo (Vercel) está configurado, Computrabajo **no** usa este modo: va directo por el respaldo (ver la sección siguiente).
 
@@ -100,8 +102,8 @@ Contrato con el bot (`fallbackProxyRequest`/`requestTargets` en `internal/httpcl
 
 Del lado de Vercel (`proxy/api/index.go`):
 
-1. Definir el secreto `PROXY_SECRET`: si está definido, exige que `X-Proxy-Token` coincida (si no, responde `401`); si no está definido, **no exige token**, así que conviene definirlo siempre.
-2. Opcional: `ALLOWED_HOSTS` (mismo formato que en el Worker: exactos o `*.dominio`). Por defecto, la misma lista que el Worker: ChileTrabajos, LinkedIn, `*.computrabajo.com`, FirstJob, Get on Board, Trabajando.com y Empleos Públicos.
+1. Definir el secreto `PROXY_SECRET`: si está definido, exige que `X-Proxy-Token` coincida (si no, responde `401`); si no está definido, `GET` no exige token pero **`POST` se rechaza con `403`**, así que conviene definir `PROXY_SECRET` siempre.
+2. Opcional: `ALLOWED_HOSTS` y `POST_ALLOWED_HOSTS` (mismo formato que en el Worker: exactos o `*.dominio`). Por defecto, `ALLOWED_HOSTS` cubre la misma lista que el Worker (ChileTrabajos, LinkedIn, `*.computrabajo.com`, FirstJob, Get on Board, Trabajando.com, Freehire, BNE, Laborum y Empleos Públicos) y `POST_ALLOWED_HOSTS` cubre `www.bne.cl,www.laborum.cl`. Al igual que en el Worker, cada variable personalizada no vacía **reemplaza** su lista predeterminada de forma independiente: si personalizas `ALLOWED_HOSTS`, incluye `www.empleospublicos.cl`, `www.laborum.cl` y/o `www.bne.cl` según los portales que uses; si personalizas `POST_ALLOWED_HOSTS`, incluye `www.laborum.cl` y/o `www.bne.cl` para aceptar peticiones `POST`. Si el Worker rechaza BNE, Laborum o Empleos Públicos y Vercel está actualizado con `PROXY_SECRET` configurado, Vercel puede atender el respaldo.
 3. Solo acepta destinos `http`/`https` hacia hosts permitidos (si no, `400`/`403`), reenvía con headers de navegador y tiene un timeout upstream de 15 s.
 
 En el bot:

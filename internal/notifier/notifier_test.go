@@ -61,6 +61,17 @@ func TestBuildJobEmbedSingleSource(t *testing.T) {
 	if embed.Thumbnail == nil || embed.Thumbnail.URL != record.CompanyLogoURL {
 		t.Errorf("unexpected thumbnail: %+v", embed.Thumbnail)
 	}
+
+	withOrigin := record
+	withOrigin.Source = "Freehire"
+	withOrigin.Origin = "Greenhouse (ATS)"
+	originEmbed, err := BuildJobEmbed(withOrigin, now)
+	if err != nil {
+		t.Fatalf("build origin embed: %v", err)
+	}
+	if !strings.Contains(originEmbed.Description, "\n\n**Origen**\nGreenhouse (ATS)") {
+		t.Errorf("expected Origin block in description, got: %q", originEmbed.Description)
+	}
 }
 
 func TestBuildJobsEmbedSourceStyles(t *testing.T) {
@@ -76,6 +87,9 @@ func TestBuildJobsEmbedSourceStyles(t *testing.T) {
 		{"Get on Board", getOnBoardColor, getOnBoardIcon},
 		{"FirstJob", firstJobColor, firstJobIcon},
 		{"Trabajando.com", trabajandoColor, trabajandoIcon},
+		{"Freehire", freehireColor, freehireIcon},
+		{"BNE", bneColor, bneIcon},
+		{"Laborum", laborumColor, laborumIcon},
 		{"Empleos Públicos", empleosPublicosColor, empleosPublicosIcon},
 		{"Desconocido", blurpleColor, ""},
 	}
@@ -121,8 +135,8 @@ func TestBuildJobsEmbedMultipleSources(t *testing.T) {
 		embed.Author.IconURL != "" {
 		t.Errorf("unexpected author: %+v", embed.Author)
 	}
-	if embed.Color != linkedInColor {
-		t.Errorf("color = %d, want %d", embed.Color, linkedInColor)
+	if embed.Color != multiSourceColor {
+		t.Errorf("color = %d, want %d", embed.Color, multiSourceColor)
 	}
 	wantDescription := "Detalle… [Ver más...](https://example.com/one)" +
 		"\n\n**Empresa**\nAcme\n\n**Ubicación**\nSantiago" +

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"log/slog"
@@ -200,12 +201,13 @@ type EmpleosPublicosScraper struct {
 	location   *time.Location
 	catalog    *epCatalogView
 
-	mu          sync.Mutex
-	searchCache map[epContext]epCachedSearch
-	searchKeys  []epContext
-	searchCalls map[epContext]*epSearchCall
-	detailCache map[string]epDetailEntry
-	detailOrder []string
+	mu                 sync.Mutex
+	searchCache        map[epContext]epCachedSearch
+	searchKeys         []epContext
+	searchCalls        map[epContext]*epSearchCall
+	detailCache        map[string]epDetailEntry
+	detailOrder        []string
+	onSingleflightWait func()
 }
 
 // NewEmpleosPublicosScraper builds a scraper. Missing dependencies receive the
@@ -398,10 +400,13 @@ func (s *EmpleosPublicosScraper) FetchJobs(
 		"Referer":         epBaseURL + "/",
 	}
 
-	s.fetcher.BeginCycle()
+	transport := "direct"
+	if describer, ok := s.fetcher.(interface{ DescribeTransport() string }); ok {
+		transport = describer.DescribeTransport()
+	}
 	slog.Info(fmt.Sprintf(
-		"Empleos Públicos transport: proxy fallback (region=%s cutoff=%s)",
-		dashOrValue(resolved.RegionValue), cutoffDate,
+		"Empleos Públicos transport: %s (region=%s cutoff=%s)",
+		transport, dashOrValue(resolved.RegionValue), cutoffDate,
 	))
 
 	key := epContext{
@@ -454,6 +459,9 @@ func (s *EmpleosPublicosScraper) FetchJobs(
 					Retries: epRetryCount(1),
 					Label:   "job " + id,
 				})
+				if detailErr != nil && ctx.Err() != nil {
+					return nil, fmt.Errorf("empleospublicos detail fetch: %w", ctx.Err())
+				}
 				fetchedDetails++
 				if detailErr == nil && detailResp != nil && detailResp.IsSuccess() {
 					desc := epParseDetailDescription(detailResp.Text())
@@ -476,6 +484,13 @@ func (s *EmpleosPublicosScraper) FetchJobs(
 		knownCount, tooOldCount, cachedDetails, fetchedDetails, len(results),
 	))
 	return results, nil
+}
+
+// BeginCycle resets per-cycle transport state on the underlying fetcher.
+func (s *EmpleosPublicosScraper) BeginCycle() {
+	if s.fetcher != nil {
+		s.fetcher.BeginCycle()
+	}
 }
 
 func (s *EmpleosPublicosScraper) now() time.Time { return s.clock().UTC() }
@@ -523,24 +538,37 @@ func (s *EmpleosPublicosScraper) cachedCandidates(
 	key epContext,
 	headers map[string]string,
 ) (epCandidateSet, int, int, error) {
-	now := s.cacheClock()
-	s.mu.Lock()
-	if cached, ok := s.searchCache[key]; ok && cached.ExpiresAt.After(now) {
-		s.mu.Unlock()
-		return cached.Candidates.clone(), cached.PagesFetched, cached.FoundCount, nil
-	}
-	if call, ok := s.searchCalls[key]; ok {
-		s.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return epCandidateSet{}, 0, 0, fmt.Errorf("wait for Empleos Públicos search: %w", ctx.Err())
-		case <-call.done:
-			return call.candidates.clone(), call.pages, call.found, call.err
+	var call *epSearchCall
+	for {
+		now := s.cacheClock()
+		s.mu.Lock()
+		if cached, ok := s.searchCache[key]; ok && cached.ExpiresAt.After(now) {
+			s.mu.Unlock()
+			return cached.Candidates.clone(), cached.PagesFetched, cached.FoundCount, nil
 		}
+		if existing, ok := s.searchCalls[key]; ok {
+			waitHook := s.onSingleflightWait
+			s.mu.Unlock()
+			if waitHook != nil {
+				waitHook()
+			}
+			select {
+			case <-ctx.Done():
+				return epCandidateSet{}, 0, 0, fmt.Errorf("wait for Empleos Públicos search: %w", ctx.Err())
+			case <-existing.done:
+				if existing.err != nil &&
+					(errors.Is(existing.err, context.Canceled) || errors.Is(existing.err, context.DeadlineExceeded)) &&
+					ctx.Err() == nil {
+					continue
+				}
+				return existing.candidates.clone(), existing.pages, existing.found, existing.err
+			}
+		}
+		call = &epSearchCall{done: make(chan struct{})}
+		s.searchCalls[key] = call
+		s.mu.Unlock()
+		break
 	}
-	call := &epSearchCall{done: make(chan struct{})}
-	s.searchCalls[key] = call
-	s.mu.Unlock()
 
 	candidates, pages, found, complete, err := s.searchCandidates(
 		ctx, terms, regionValue, cutoffDate, headers,
@@ -548,7 +576,6 @@ func (s *EmpleosPublicosScraper) cachedCandidates(
 	if err == nil && complete {
 		expiresAt := s.cacheClock().Add(epSearchTTL)
 		s.mu.Lock()
-		s.pruneSearchCache(s.cacheClock())
 		if _, exists := s.searchCache[key]; !exists {
 			s.searchKeys = append(s.searchKeys, key)
 		}
@@ -558,6 +585,7 @@ func (s *EmpleosPublicosScraper) cachedCandidates(
 			PagesFetched: pages,
 			FoundCount:   found,
 		}
+		s.pruneSearchCache(s.cacheClock())
 		s.mu.Unlock()
 	}
 
@@ -622,7 +650,15 @@ func (s *EmpleosPublicosScraper) storeDetail(id, description string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.cacheClock()
-	if len(s.detailCache) >= epDetailLimit {
+	if _, exists := s.detailCache[id]; exists {
+		s.removeDetailOrder(id)
+	}
+	s.detailOrder = append(s.detailOrder, id)
+	s.detailCache[id] = epDetailEntry{
+		ExpiresAt:   now.Add(epDetailTTL),
+		Description: description,
+	}
+	if len(s.detailCache) > epDetailLimit {
 		for _, key := range s.detailOrder {
 			if !s.detailCache[key].ExpiresAt.After(now) {
 				delete(s.detailCache, key)
@@ -635,18 +671,11 @@ func (s *EmpleosPublicosScraper) storeDetail(id, description string) {
 			}
 		}
 		s.detailOrder = remaining
-		for len(s.detailCache) >= epDetailLimit && len(s.detailOrder) > 0 {
+		for len(s.detailCache) > epDetailLimit && len(s.detailOrder) > 0 {
 			oldest := s.detailOrder[0]
 			delete(s.detailCache, oldest)
 			s.detailOrder = s.detailOrder[1:]
 		}
-	}
-	if _, exists := s.detailCache[id]; !exists {
-		s.detailOrder = append(s.detailOrder, id)
-	}
-	s.detailCache[id] = epDetailEntry{
-		ExpiresAt:   now.Add(epDetailTTL),
-		Description: description,
 	}
 }
 
@@ -660,8 +689,10 @@ func (s *EmpleosPublicosScraper) searchCandidates(
 	candidates := newEPCandidateSet()
 	pagesFetched, foundCount := 0, 0
 	complete := true
+	var firstErr error
 
 	for _, keyword := range terms {
+		seenForKeyword := make(map[string]struct{})
 		for page := 1; page <= epMaxPages; page++ {
 			if err := ctx.Err(); err != nil {
 				return epCandidateSet{}, 0, 0, false, fmt.Errorf("empleospublicos search: %w", err)
@@ -692,7 +723,17 @@ func (s *EmpleosPublicosScraper) searchCandidates(
 				Retries: epRetryCount(2),
 				Label:   fmt.Sprintf("search '%s' page %d", keyword, page),
 			})
+			if err != nil && ctx.Err() != nil {
+				return epCandidateSet{}, 0, 0, false, fmt.Errorf("empleospublicos search: %w", ctx.Err())
+			}
 			if err != nil || response == nil {
+				if firstErr == nil {
+					if err != nil {
+						firstErr = fmt.Errorf("empleospublicos search '%s' page %d: %w", keyword, page, err)
+					} else {
+						firstErr = fmt.Errorf("empleospublicos search '%s' page %d: empty response", keyword, page)
+					}
+				}
 				slog.Warn(
 					"Empleos Públicos search stopped for keyword at page",
 					"keyword", keyword, "page", page, "error", err,
@@ -701,6 +742,9 @@ func (s *EmpleosPublicosScraper) searchCandidates(
 				break
 			}
 			if !response.IsSuccess() {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("empleospublicos search '%s' page %d: HTTP %d", keyword, page, response.StatusCode)
+				}
 				slog.Warn(
 					"Empleos Públicos search returned a non-success status",
 					"keyword", keyword, "page", page, "status", response.StatusCode,
@@ -711,6 +755,9 @@ func (s *EmpleosPublicosScraper) searchCandidates(
 
 			parsed, err := epParseSearchPage(response.Body)
 			if err != nil {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("empleospublicos search '%s' page %d: %w", keyword, page, err)
+				}
 				slog.Warn(
 					"Empleos Públicos search returned invalid JSON",
 					"keyword", keyword, "page", page, "error", err,
@@ -724,7 +771,7 @@ func (s *EmpleosPublicosScraper) searchCandidates(
 				break
 			}
 
-			newJobs := 0
+			newForKeyword := 0
 			recentOnPage := 0
 			for _, item := range parsed.Data {
 				record, ok := epRecordFromItem(item)
@@ -734,15 +781,18 @@ func (s *EmpleosPublicosScraper) searchCandidates(
 				if record.PublishedDate == "" || record.PublishedDate >= cutoffDate {
 					recentOnPage++
 				}
+				if _, seen := seenForKeyword[record.Job.ID]; !seen {
+					seenForKeyword[record.Job.ID] = struct{}{}
+					newForKeyword++
+				}
 				if _, exists := candidates.Records[record.Job.ID]; exists {
 					continue
 				}
 				candidates.Records[record.Job.ID] = record
 				candidates.Order = append(candidates.Order, record.Job.ID)
-				newJobs++
 			}
 
-			if len(parsed.Data) < epPageSize || newJobs == 0 || recentOnPage == 0 {
+			if len(parsed.Data) < epPageSize || newForKeyword == 0 || recentOnPage == 0 {
 				break
 			}
 			if parsed.Total > 0 && page*epPageSize >= parsed.Total {
@@ -754,6 +804,9 @@ func (s *EmpleosPublicosScraper) searchCandidates(
 				}
 			}
 		}
+	}
+	if pagesFetched == 0 && firstErr != nil {
+		return epCandidateSet{}, 0, 0, false, firstErr
 	}
 	return candidates, pagesFetched, foundCount, complete, nil
 }
@@ -768,6 +821,9 @@ func epParseSearchPage(body []byte) (epSearchPage, error) {
 	var page epSearchPage
 	if err := json.Unmarshal([]byte(cleaned), &page); err != nil {
 		return epSearchPage{}, fmt.Errorf("decode Empleos Públicos JSON: %w", err)
+	}
+	if page.Data == nil {
+		return epSearchPage{}, fmt.Errorf("decode Empleos Públicos JSON: missing data field")
 	}
 	return page, nil
 }
@@ -879,8 +935,10 @@ func epNormalizeOverlongTitle(title, summary string) (string, string) {
 }
 
 func epExtractID(parsed *url.URL, concurso, title, company, publishedDate string) string {
-	if id := strings.TrimSpace(parsed.Query().Get("i")); id != "" {
-		return id
+	if strings.EqualFold(parsed.Hostname(), epBaseHost) {
+		if id := strings.TrimSpace(parsed.Query().Get("i")); id != "" {
+			return id
+		}
 	}
 	if concurso != "" {
 		return "adp-" + concurso
@@ -999,7 +1057,23 @@ func epCombineDescription(detail, summary string) string {
 }
 
 func epParseDetailDescription(raw string) string {
-	doc, err := goquery.NewDocumentFromReader(strings.NewReader(raw))
+	spaced := strings.NewReplacer(
+		"</p>", "</p>\n",
+		"</div>", "</div>\n",
+		"</li>", "</li>\n",
+		"</h1>", "</h1>\n",
+		"</h2>", "</h2>\n",
+		"</h3>", "</h3>\n",
+		"</h4>", "</h4>\n",
+		"</tr>", "</tr>\n",
+		"<br>", "\n",
+		"<br/>", "\n",
+		"<br />", "\n",
+		"<BR>", "\n",
+		"<BR/>", "\n",
+		"<BR />", "\n",
+	).Replace(raw)
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(spaced))
 	if err != nil {
 		return ""
 	}
@@ -1010,9 +1084,16 @@ func epParseDetailDescription(raw string) string {
 			return
 		}
 		clone := sel.Clone()
-		clone.Find("h3").Remove()
-		if text := strings.Join(strings.Fields(clone.Text()), " "); text != "" {
-			sections = append(sections, text)
+		clone.Find("h3, script, style").Remove()
+		rawText := strings.ReplaceAll(strings.ReplaceAll(clone.Text(), "\r\n", "\n"), "\r", "\n")
+		lines := make([]string, 0)
+		for _, line := range strings.Split(rawText, "\n") {
+			if normalized := strings.Join(strings.Fields(line), " "); normalized != "" {
+				lines = append(lines, normalized)
+			}
+		}
+		if len(lines) > 0 {
+			sections = append(sections, strings.Join(lines, "\n"))
 		}
 	})
 	return strings.Join(sections, "\n")
