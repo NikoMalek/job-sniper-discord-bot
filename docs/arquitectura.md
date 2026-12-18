@@ -14,7 +14,7 @@ el uso como usuario está en [README.md](../README.md).
 4. `data.Load`: parsea y valida **todos** los JSON embebidos de `internal/data/`. Si hay una referencia inválida (p. ej. un alias a un país inexistente), el proceso termina con el error.
 5. `matching.NewWithCatalog(catalog, nil)` y `scrapers.DefaultRegistry()` (singleton con `sync.Once`: los scrapers reutilizan cachés entre ciclos y servidores).
 6. `bot.NewClient`: sesión de Discord (scopes `bot` + `applications.commands`, permisos por defecto `Manage Server` en los comandos de administración).
-7. `notifier.NewSender` con el store como tracking, y `monitor.New` con el registro de portales, el resolver de canales de Discord, el sender, el matcher y el intervalo `CHECK_INTERVAL_MINUTES`.
+7. `notifier.NewSender` con el store como tracking, y `monitor.New` con el registro de portales, el resolver de canales de Discord, el resolver de roles de Discord, el sender, el matcher y el intervalo `CHECK_INTERVAL_MINUTES`.
 8. `runServices` ejecuta bot y monitor en paralelo; ante `SIGINT`/`SIGTERM` cancela el contexto, cierra el cliente y espera al monitor con un timeout de 10 s (`shutdownTimeout`).
 
 ## Ciclo de monitoreo
@@ -27,7 +27,7 @@ el uso como usuario está en [README.md](../README.md).
 3. `FetchJobs(ctx, keywords, location, maxAgeHours, knownJobIDs)` en el scraper registra en `scrapers.go` el contrato común. Devuelve `[]job.Job` normalizados.
 4. Filtrado local (`internal/matching/`): coincidencia de keywords priorizando el título (con alias de `keyword_aliases.json`) y la descripción como respaldo; exclusión por empresa y por keyword en el título (normaliza mayúsculas y acentos); filtro por idioma configurado (detección con `lingua-go` en `internal/matching/language.go`).
 5. Deduplicación dentro del ciclo (`internal/dedupe/`): si la misma vacante aparece en varios portales en el mismo ciclo se envía un solo mensaje con un enlace por portal; en ciclos posteriores se vuelve a enviar.
-6. Entrega (`internal/monitor/delivery.go` + `internal/notifier/`): construye los embeds, respeta el formato de la zona experimental si está activa (título sin enlace, botón **Ver oferta** con modal) y marca cada aviso como notificado (`notified_jobs`) para no repetirlo. El historial se purga a las 25 h.
+6. Entrega (`internal/monitor/delivery.go` + `internal/notifier/`): construye los embeds, respeta el formato de la zona experimental si está activa (título sin enlace, botón **Ver oferta** con modal) y marca cada aviso como notificado (`notified_jobs`) para no repetirlo. El historial se purga a las 25 h. Con la zona activa, además, se consultan las reglas de `/alert-role`: cada rol activo cuyas keywords coincidan recibe un mensaje adicional con mención real (`allowed_mentions`) en su canal dedicado o, si no lo tiene, en el canal normal. Un rol que ya no existe se desactiva automáticamente. El aviso normal se envía siempre primero y, si falla, se revierte el marcado para no perder la vacante.
 
 Notas por portal que afectan al flujo:
 
@@ -39,10 +39,10 @@ Notas por portal que afectan al flujo:
 
 | Paquete | Responsabilidad |
 |---|---|
-| `internal/bot` | Cliente Discord, registro de comandos, handlers, autocomplete, onboarding al entrar a un servidor, embeds y zona experimental (tracking por botón + modal). |
+| `internal/bot` | Cliente Discord, registro de comandos, handlers, autocomplete, onboarding al entrar a un servidor, embeds y zona experimental (tracking por botón + modal, comando `/alert-role` y resolución de roles). |
 | `internal/scrapers` | Interfaz `Scraper`, `BaseScraper` (cobertura/planes), `Registry` y una implementación por portal. |
-| `internal/monitor` | Scheduler por intervalo, ejecución concurrente por servidor/portal (con semáforo), filtrado previo a entrega y agrupación de resultados. |
-| `internal/store` | Persistencia SQLite: configuración por servidor, `notified_jobs`, tracking experimental y migraciones. |
+| `internal/monitor` | Scheduler por intervalo, ejecución concurrente por servidor/portal (con semáforo), filtrado previo a entrega, agrupación de resultados y envío de avisos por rol. |
+| `internal/store` | Persistencia SQLite: configuración por servidor, `notified_jobs`, tracking experimental, reglas `/alert-role` y migraciones. |
 | `internal/data` | Catálogos JSON embebidos y su validación; expone países, ciudades chilenas, ubicaciones de Computrabajo/FirstJob/Trabajando/BNE/Laborum y alias de keywords. |
 | `internal/locations` | Parseo y normalización del formato estándar de ubicación (`Worldwide`, `Remoto`, `Remoto, País`, `País`, `Ciudad, País`) a `LocationIntent`. |
 | `internal/matching` | Coincidencia keyword↔vacante (alias, variantes `backend`/`back-end`, respaldo en descripción) y filtro de idioma. |
@@ -70,14 +70,27 @@ incrementales idempotentes: columnas nuevas en `guild_configs`, renombrado
 - `guild_locations`: hasta 3 ubicaciones por servidor, con `position` (orden).
 - `notified_jobs`: PK `(guild_id, source, job_id)`; evita reenvíos entre ciclos. Purga a las 25 h.
 - `tracked_jobs` y `job_interactions`: zona experimental (token por aviso, clics y respuesta del modal `Postulado`/`Omitido`/`sin responder`, con `notes` opcional visible en `/debug`).
+- `guild_role_alert_settings`: canal opcional de los avisos por rol; si no hay fila, se usa `guild_configs.channel_id`.
+- `guild_role_alerts` y `guild_role_alert_keywords`: una regla por `role_id` (con `active` para roles desaparecidos) y hasta 10 keywords normalizadas por regla, con unicidad por servidor/rol.
 
 ## Zona experimental
 
 Por servidor, activable con `/experimental accion:activar`. Al activarla, el bot
-sincroniza en ese servidor (y solo ahí) `/snipers`, `/applications` y `/debug`;
-al desactivarla desaparecen. Cada embed incluye un botón **Ver oferta**: el clic
+sincroniza en ese servidor (y solo ahí) `/snipers`, `/applications`, `/debug` y
+`/alert-role`; al desactivarla desaparecen. Cada embed incluye un botón **Ver oferta**: el clic
 registra la fila como `sin responder` en `job_interactions` y abre un modal privado
 (✅ Sí, postulé / ❌ No, no aplica + observación opcional) que pasa la misma fila a
 `Postulado` u `Omitido`. Si el usuario cierra el modal con ✕/Escape, Discord no
 notifica al bot y el registro queda `sin responder`. Implementación:
 `internal/bot/experimental.go` + `internal/store/experimental.go`.
+
+`/alert-role` administra avisos por rol con `add` (acumulativo), `remove`
+(quita keywords), `clear` (borra la regla), `list` y `channel`. Cada regla se
+identifica por el `role_id`; el canal es opcional y por defecto apunta al canal
+normal del servidor. Los avisos se entregan en `internal/monitor/delivery.go`
+además del aviso estándar: se evalúan las keywords de cada rol activo sobre el
+mismo grupo filtrado, se resuelve el canal destino y se envía un mensaje por rol
+con `Content` igual a `<@&role_id>` y `AllowedMentions.Roles` restringido a ese
+ID. Los límites (10 roles y 10 keywords por rol) viven en
+`internal/store/role_alerts.go`. Implementación: `internal/store/role_alerts.go`,
+`internal/bot/roles.go` y `internal/notifier/send.go`.

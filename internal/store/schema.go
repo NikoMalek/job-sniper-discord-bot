@@ -71,6 +71,35 @@ CREATE TABLE IF NOT EXISTS guild_locations (
         ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS guild_role_alert_settings (
+    guild_id INTEGER PRIMARY KEY,
+    channel_id INTEGER,
+    FOREIGN KEY (guild_id) REFERENCES guild_configs(guild_id)
+        ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS guild_role_alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    role_id INTEGER NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    UNIQUE (guild_id, role_id),
+    FOREIGN KEY (guild_id) REFERENCES guild_configs(guild_id)
+        ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS guild_role_alert_keywords (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    alert_id INTEGER NOT NULL,
+    keyword TEXT NOT NULL,
+    UNIQUE (alert_id, keyword),
+    FOREIGN KEY (guild_id) REFERENCES guild_configs(guild_id)
+        ON DELETE CASCADE,
+    FOREIGN KEY (alert_id) REFERENCES guild_role_alerts(id)
+        ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS notified_jobs (
     guild_id INTEGER NOT NULL,
     job_id TEXT NOT NULL,
@@ -154,6 +183,7 @@ func (s *Store) Initialize(ctx context.Context) error {
 		{table: "guild_blacklisted_companies", column: "company"},
 		{table: "guild_blacklisted_keywords", column: "keyword"},
 		{table: "guild_languages", column: "language"},
+		{table: "guild_role_alert_keywords", column: "keyword"},
 	} {
 		if err := normalizeTerms(ctx, tx, target.table, target.column); err != nil {
 			return err

@@ -217,6 +217,111 @@ func TestDeliverReturnsMarkAndSendErrors(t *testing.T) {
 	}
 }
 
+func TestDeliverSendsRoleAlertsInAdditionToNormal(t *testing.T) {
+	monitor, deps := setupMonitor(t, func(_ *Options, deps *testDeps) {
+		deps.store.experimentalEnabled = true
+		deps.store.roleAlerts = map[int64][]store.RoleAlert{
+			1: {
+				{RoleID: 100, Active: true, Keywords: []string{"junior", "jr", "trainee"}},
+				{RoleID: 200, Active: true, Keywords: []string{"golang", "backend go"}},
+				{RoleID: 300, Active: true, Keywords: []string{"ruby"}},
+			},
+		}
+	})
+	config := channelConfig(1, 10)
+	err := monitor.deliver(context.Background(), config, []job.Job{
+		jobRecord("job-1", "LinkedIn", "Python engineer junior golang", "Acme"),
+	})
+	if err != nil {
+		t.Fatalf("deliver() error = %v", err)
+	}
+
+	wantRoles := []int64{0, 100, 200}
+	if roles := deps.sender.roleSnapshot(); !reflect.DeepEqual(roles, wantRoles) {
+		t.Fatalf("sender roles = %v, want %v", roles, wantRoles)
+	}
+	channels, groups := deps.sender.snapshot()
+	wantChannels := []string{"10", "10", "10"}
+	if !reflect.DeepEqual(channels, wantChannels) {
+		t.Fatalf("sender channels = %v, want %v", channels, wantChannels)
+	}
+	if len(groups) != len(wantRoles) {
+		t.Fatalf("sender groups = %d, want %d", len(groups), len(wantRoles))
+	}
+	if !strings.Contains(deps.logs.String(), "role_alerts_sent=2") {
+		t.Fatalf("logs do not contain role alert count:\n%s", deps.logs.String())
+	}
+}
+
+func TestDeliverRoleAlertsUseDedicatedChannel(t *testing.T) {
+	monitor, deps := setupMonitor(t, func(_ *Options, deps *testDeps) {
+		deps.store.experimentalEnabled = true
+		deps.store.roleAlerts = map[int64][]store.RoleAlert{
+			1: {{RoleID: 100, Active: true, Keywords: []string{"junior"}}},
+		}
+		deps.store.roleChannels = map[int64]*int64{1: int64Pointer(20)}
+	})
+	err := monitor.deliver(context.Background(), channelConfig(1, 10), []job.Job{
+		jobRecord("job-1", "LinkedIn", "Python engineer junior", "Acme"),
+	})
+	if err != nil {
+		t.Fatalf("deliver() error = %v", err)
+	}
+	channels, _ := deps.sender.snapshot()
+	want := []string{"10", "20"}
+	if !reflect.DeepEqual(channels, want) {
+		t.Fatalf("sender channels = %v, want %v", channels, want)
+	}
+}
+
+func TestDeliverSkipsRoleAlertsWhenExperimentalIsDisabled(t *testing.T) {
+	monitor, deps := setupMonitor(t, func(_ *Options, deps *testDeps) {
+		deps.store.experimentalEnabled = false
+		deps.store.roleAlerts = map[int64][]store.RoleAlert{
+			1: {{RoleID: 100, Active: true, Keywords: []string{"junior"}}},
+		}
+	})
+	err := monitor.deliver(context.Background(), channelConfig(1, 10), []job.Job{
+		jobRecord("job-1", "LinkedIn", "Python engineer junior", "Acme"),
+	})
+	if err != nil {
+		t.Fatalf("deliver() error = %v", err)
+	}
+	if roles := deps.sender.roleSnapshot(); !reflect.DeepEqual(roles, []int64{0}) {
+		t.Fatalf("sender roles = %v, want only the normal message", roles)
+	}
+}
+
+func TestDeliverDeactivatesMissingRole(t *testing.T) {
+	monitor, deps := setupMonitor(t, func(options *Options, deps *testDeps) {
+		options.Roles = &fakeRoleResolver{roles: map[int64]bool{100: true, 200: false}}
+		deps.store.experimentalEnabled = true
+		deps.store.roleAlerts = map[int64][]store.RoleAlert{
+			1: {
+				{RoleID: 100, Active: true, Keywords: []string{"junior"}},
+				{RoleID: 200, Active: true, Keywords: []string{"golang"}},
+			},
+		}
+	})
+	err := monitor.deliver(context.Background(), channelConfig(1, 10), []job.Job{
+		jobRecord("job-1", "LinkedIn", "Python engineer junior golang", "Acme"),
+	})
+	if err != nil {
+		t.Fatalf("deliver() error = %v", err)
+	}
+	wantRoles := []int64{0, 100}
+	if roles := deps.sender.roleSnapshot(); !reflect.DeepEqual(roles, wantRoles) {
+		t.Fatalf("sender roles = %v, want %v", roles, wantRoles)
+	}
+	wantDeactivated := []roleKey{{guildID: 1, roleID: 200}}
+	if !reflect.DeepEqual(deps.store.deactivatedRoles, wantDeactivated) {
+		t.Fatalf("deactivated roles = %#v, want %#v", deps.store.deactivatedRoles, wantDeactivated)
+	}
+	if !strings.Contains(deps.logs.String(), "Deactivated missing role 200") {
+		t.Fatalf("logs do not mention deactivation:\n%s", deps.logs.String())
+	}
+}
+
 func TestFlushLoopBoundsGuildConcurrency(t *testing.T) {
 	release := make(chan struct{})
 	monitor, deps := setupMonitor(t, func(options *Options, deps *testDeps) {

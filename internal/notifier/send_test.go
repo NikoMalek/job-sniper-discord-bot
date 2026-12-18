@@ -133,6 +133,48 @@ func TestSendJobRetriesForbiddenWithLogo(t *testing.T) {
 	}
 }
 
+func TestSendRoleJobPingsConfiguredRole(t *testing.T) {
+	ctx := context.Background()
+	messages := &stubMessageSender{}
+	sender := NewSender(SenderOptions{
+		Messages: messages,
+		Now:      func() time.Time { return notifierTestNow() },
+	})
+
+	ok, err := sender.SendRoleJobsForGuild(
+		ctx, 10, 100, "channel-roles", []job.Job{notifierTestJob()},
+	)
+	if err != nil {
+		t.Fatalf("SendRoleJobsForGuild() error = %v", err)
+	}
+	if !ok {
+		t.Fatal("SendRoleJobsForGuild() reported failure")
+	}
+	if len(messages.sends) != 1 {
+		t.Fatalf("sent %d messages, want 1", len(messages.sends))
+	}
+	send := messages.sends[0]
+	if send.channelID != "channel-roles" {
+		t.Errorf("channel ID = %q", send.channelID)
+	}
+	message := send.message
+	if message.Content != "<@&100>" {
+		t.Errorf("content = %q, want role mention", message.Content)
+	}
+	if message.AllowedMentions == nil {
+		t.Fatal("allowed mentions were not set")
+	}
+	if len(message.AllowedMentions.Parse) != 0 {
+		t.Errorf("allowed mention parse = %v, want empty", message.AllowedMentions.Parse)
+	}
+	if len(message.AllowedMentions.Roles) != 1 || message.AllowedMentions.Roles[0] != "100" {
+		t.Errorf("allowed roles = %v, want [100]", message.AllowedMentions.Roles)
+	}
+	if len(message.Embeds) != 1 {
+		t.Fatalf("message has %d embeds, want 1", len(message.Embeds))
+	}
+}
+
 func TestSendJobDiscordFailures(t *testing.T) {
 	ctx := context.Background()
 	now := notifierTestNow()

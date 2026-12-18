@@ -36,6 +36,7 @@ func newTestExperimental(
 		Store:    st,
 		Registry: basicRegistry(),
 		Messages: sender,
+		Roles:    &fakeRoleResolver{roles: map[int64]bool{100: true, 200: true}},
 		Sync: func(_ context.Context, guildID int64, enabled bool) error {
 			*calls = append(*calls, recordedSync{guildID: guildID, enabled: enabled})
 			return syncErr
@@ -219,7 +220,7 @@ func TestExperimentalCommandDefinitions(t *testing.T) {
 			t.Fatalf("%s is not restricted to manage-guild members", command.Name)
 		}
 	}
-	wantNames := []string{"snipers", "applications", "debug"}
+	wantNames := []string{"snipers", "applications", "debug", "alert-role"}
 	if !reflect.DeepEqual(names, wantNames) {
 		t.Fatalf("guild commands = %v, want %v", names, wantNames)
 	}
@@ -882,5 +883,300 @@ func TestModalComponentsMarshalToDiscordLayout(t *testing.T) {
 	}
 	if input.Required == nil || *input.Required {
 		t.Errorf("notes required = %v, want false", input.Required)
+	}
+}
+
+func alertRoleSub(
+	name string, options ...*discordgo.ApplicationCommandInteractionDataOption,
+) *discordgo.ApplicationCommandInteractionDataOption {
+	return &discordgo.ApplicationCommandInteractionDataOption{
+		Name:    name,
+		Type:    discordgo.ApplicationCommandOptionSubCommand,
+		Options: options,
+	}
+}
+
+func alertRoleString(name, value string) *discordgo.ApplicationCommandInteractionDataOption {
+	return &discordgo.ApplicationCommandInteractionDataOption{
+		Name:  name,
+		Type:  discordgo.ApplicationCommandOptionString,
+		Value: value,
+	}
+}
+
+func alertRoleSnowflake(name string, id int64) *discordgo.ApplicationCommandInteractionDataOption {
+	return &discordgo.ApplicationCommandInteractionDataOption{
+		Name:  name,
+		Type:  discordgo.ApplicationCommandOptionRole,
+		Value: strconv.FormatInt(id, 10),
+	}
+}
+
+func alertRoleChannel(name string, id int64) *discordgo.ApplicationCommandInteractionDataOption {
+	return &discordgo.ApplicationCommandInteractionDataOption{
+		Name:  name,
+		Type:  discordgo.ApplicationCommandOptionChannel,
+		Value: strconv.FormatInt(id, 10),
+	}
+}
+
+func TestAlertRoleAddIsCumulativeAndListed(t *testing.T) {
+	exp, st, _, _ := newTestExperimental(t)
+	st.config = channelConfig(10)
+	ctx := context.Background()
+	interaction := expCommandInteraction(10, 7, "alert-role")
+
+	expSetCommandOptions(interaction, []*discordgo.ApplicationCommandInteractionDataOption{
+		alertRoleSub("add",
+			alertRoleSnowflake("rol", 100),
+			alertRoleString("keywords", "Junior, jr, trainee"),
+		),
+	})
+	result, err := exp.Command(ctx, interaction)
+	if err != nil {
+		t.Fatalf("Command(add) error = %v", err)
+	}
+	content := resultContent(t, result)
+	for _, want := range []string{"Regla creada", "<@&100>", "junior", "jr", "trainee"} {
+		if !strings.Contains(content, want) {
+			t.Fatalf("add response %q does not contain %q", content, want)
+		}
+	}
+
+	expSetCommandOptions(interaction, []*discordgo.ApplicationCommandInteractionDataOption{
+		alertRoleSub("add",
+			alertRoleSnowflake("rol", 100),
+			alertRoleString("keywords", "graduate, JUNIOR"),
+		),
+	})
+	result, err = exp.Command(ctx, interaction)
+	if err != nil {
+		t.Fatalf("Command(add second) error = %v", err)
+	}
+	content = resultContent(t, result)
+	if !strings.Contains(content, "Palabras clave agregadas") ||
+		!strings.Contains(content, "graduate") {
+		t.Fatalf("second add response = %q", content)
+	}
+	if strings.Count(content, "junior") != 0 {
+		t.Fatalf("duplicate keyword was reported: %q", content)
+	}
+
+	expSetCommandOptions(interaction, []*discordgo.ApplicationCommandInteractionDataOption{
+		alertRoleSub("list"),
+	})
+	result, err = exp.Command(ctx, interaction)
+	if err != nil {
+		t.Fatalf("Command(list) error = %v", err)
+	}
+	description := resultEmbed(t, result).Description
+	for _, want := range []string{
+		"<@&100>", "junior", "jr", "trainee", "graduate", "<#10>", "/alert-role channel",
+	} {
+		if !strings.Contains(description, want) {
+			t.Fatalf("list description %q does not contain %q", description, want)
+		}
+	}
+}
+
+func TestAlertRoleRemoveClearAndLimits(t *testing.T) {
+	exp, _, _, _ := newTestExperimental(t)
+	ctx := context.Background()
+	interaction := expCommandInteraction(10, 7, "alert-role")
+
+	expSetCommandOptions(interaction, []*discordgo.ApplicationCommandInteractionDataOption{
+		alertRoleSub("add",
+			alertRoleSnowflake("rol", 100),
+			alertRoleString("keywords", "junior, jr, trainee"),
+		),
+	})
+	if _, err := exp.Command(ctx, interaction); err != nil {
+		t.Fatalf("Command(add) error = %v", err)
+	}
+
+	expSetCommandOptions(interaction, []*discordgo.ApplicationCommandInteractionDataOption{
+		alertRoleSub("remove",
+			alertRoleSnowflake("rol", 100),
+			alertRoleString("keywords", "JR"),
+		),
+	})
+	result, err := exp.Command(ctx, interaction)
+	if err != nil {
+		t.Fatalf("Command(remove) error = %v", err)
+	}
+	if content := resultContent(t, result); !strings.Contains(content, "jr") {
+		t.Fatalf("remove response = %q", content)
+	}
+
+	expSetCommandOptions(interaction, []*discordgo.ApplicationCommandInteractionDataOption{
+		alertRoleSub("list"),
+	})
+	result, err = exp.Command(ctx, interaction)
+	if err != nil {
+		t.Fatalf("Command(list) error = %v", err)
+	}
+	description := resultEmbed(t, result).Description
+	if strings.Contains(description, "jr,") || strings.Contains(description, "jr\n") {
+		t.Fatalf("removed keyword still listed: %q", description)
+	}
+
+	expSetCommandOptions(interaction, []*discordgo.ApplicationCommandInteractionDataOption{
+		alertRoleSub("clear", alertRoleSnowflake("rol", 100)),
+	})
+	result, err = exp.Command(ctx, interaction)
+	if err != nil {
+		t.Fatalf("Command(clear) error = %v", err)
+	}
+	if content := resultContent(t, result); !strings.Contains(content, "Regla eliminada") {
+		t.Fatalf("clear response = %q", content)
+	}
+
+	tooMany := []string{
+		"uno", "dos", "tres", "cuatro", "cinco",
+		"seis", "siete", "ocho", "nueve", "diez", "once",
+	}
+	expSetCommandOptions(interaction, []*discordgo.ApplicationCommandInteractionDataOption{
+		alertRoleSub("add",
+			alertRoleSnowflake("rol", 200),
+			alertRoleString("keywords", strings.Join(tooMany, ", ")),
+		),
+	})
+	result, err = exp.Command(ctx, interaction)
+	if err != nil {
+		t.Fatalf("Command(add too many) error = %v", err)
+	}
+	if content := resultContent(t, result); !strings.Contains(content, "Máximo 10 palabras clave") {
+		t.Fatalf("limit response = %q", content)
+	}
+}
+
+func TestAlertRoleLimitsRolesPerGuild(t *testing.T) {
+	exp, st, _, _ := newTestExperimental(t)
+	repository := st.experimentalStore()
+	repository.roleAlerts = make(map[int64][]store.RoleAlert)
+	repository.roleAlerts[10] = make([]store.RoleAlert, 0, store.MaxRoleAlertsPerGuild)
+	for roleID := int64(100); roleID < 110; roleID++ {
+		repository.roleAlerts[10] = append(repository.roleAlerts[10], store.RoleAlert{
+			RoleID:   roleID,
+			Active:   true,
+			Keywords: []string{"junior"},
+		})
+	}
+	ctx := context.Background()
+	interaction := expCommandInteraction(10, 7, "alert-role")
+	expSetCommandOptions(interaction, []*discordgo.ApplicationCommandInteractionDataOption{
+		alertRoleSub("add",
+			alertRoleSnowflake("rol", 999),
+			alertRoleString("keywords", "junior"),
+		),
+	})
+	result, err := exp.Command(ctx, interaction)
+	if err != nil {
+		t.Fatalf("Command(add over role limit) error = %v", err)
+	}
+	if content := resultContent(t, result); !strings.Contains(content, "Máximo 10 roles") {
+		t.Fatalf("role limit response = %q", content)
+	}
+}
+
+func TestAlertRoleChannelAndMissingRole(t *testing.T) {
+	exp, st, _, _ := newTestExperimental(t)
+	st.config = channelConfig(10)
+	ctx := context.Background()
+	interaction := expCommandInteraction(10, 7, "alert-role")
+
+	expSetCommandOptions(interaction, []*discordgo.ApplicationCommandInteractionDataOption{
+		alertRoleSub("add",
+			alertRoleSnowflake("rol", 100),
+			alertRoleString("keywords", "junior, jr, trainee"),
+		),
+	})
+	if _, err := exp.Command(ctx, interaction); err != nil {
+		t.Fatalf("Command(add) error = %v", err)
+	}
+
+	expSetCommandOptions(interaction, []*discordgo.ApplicationCommandInteractionDataOption{
+		alertRoleSub("channel", alertRoleChannel("canal", 20)),
+	})
+	result, err := exp.Command(ctx, interaction)
+	if err != nil {
+		t.Fatalf("Command(channel) error = %v", err)
+	}
+	if content := resultContent(t, result); !strings.Contains(content, "<#20>") {
+		t.Fatalf("channel response = %q", content)
+	}
+
+	expSetCommandOptions(interaction, []*discordgo.ApplicationCommandInteractionDataOption{
+		alertRoleSub("list"),
+	})
+	result, err = exp.Command(ctx, interaction)
+	if err != nil {
+		t.Fatalf("Command(list) error = %v", err)
+	}
+	description := resultEmbed(t, result).Description
+	if !strings.Contains(description, "Canal: <#20>") ||
+		strings.Contains(description, "avisos normal") {
+		t.Fatalf("list description with dedicated channel = %q", description)
+	}
+
+	expSetCommandOptions(interaction, []*discordgo.ApplicationCommandInteractionDataOption{
+		alertRoleSub("channel"),
+	})
+	if _, err := exp.Command(ctx, interaction); err != nil {
+		t.Fatalf("Command(channel reset) error = %v", err)
+	}
+
+	exp.roles.(*fakeRoleResolver).roles[100] = false
+	expSetCommandOptions(interaction, []*discordgo.ApplicationCommandInteractionDataOption{
+		alertRoleSub("list"),
+	})
+	result, err = exp.Command(ctx, interaction)
+	if err != nil {
+		t.Fatalf("Command(list missing role) error = %v", err)
+	}
+	description = resultEmbed(t, result).Description
+	if !strings.Contains(description, "rol no disponible") {
+		t.Fatalf("missing role is not marked inactive: %q", description)
+	}
+	alerts, err := st.GetRoleAlerts(ctx, 10)
+	if err != nil {
+		t.Fatalf("GetRoleAlerts() error = %v", err)
+	}
+	if len(alerts) != 1 || alerts[0].Active {
+		t.Fatalf("alerts after missing role = %#v", alerts)
+	}
+}
+
+func TestAlertRoleRejectsEveryoneAndMissingRole(t *testing.T) {
+	exp, _, _, _ := newTestExperimental(t)
+	ctx := context.Background()
+	interaction := expCommandInteraction(10, 7, "alert-role")
+
+	expSetCommandOptions(interaction, []*discordgo.ApplicationCommandInteractionDataOption{
+		alertRoleSub("add",
+			alertRoleSnowflake("rol", 10),
+			alertRoleString("keywords", "junior"),
+		),
+	})
+	result, err := exp.Command(ctx, interaction)
+	if err != nil {
+		t.Fatalf("Command(add everyone) error = %v", err)
+	}
+	if content := resultContent(t, result); !strings.Contains(content, "no @everyone") {
+		t.Fatalf("everyone response = %q", content)
+	}
+
+	expSetCommandOptions(interaction, []*discordgo.ApplicationCommandInteractionDataOption{
+		alertRoleSub("add",
+			alertRoleSnowflake("rol", 999),
+			alertRoleString("keywords", "junior"),
+		),
+	})
+	result, err = exp.Command(ctx, interaction)
+	if err != nil {
+		t.Fatalf("Command(add missing role) error = %v", err)
+	}
+	if content := resultContent(t, result); !strings.Contains(content, "ya no existe") {
+		t.Fatalf("missing role response = %q", content)
 	}
 }

@@ -79,6 +79,7 @@ func run(ctx context.Context) (err error) {
 
 	session := client.Session()
 	messageSender := notifier.NewDiscordMessageSender(session)
+	roleResolver := bot.NewDiscordRoleResolver(session)
 	jobSender := notifier.NewSender(notifier.SenderOptions{
 		Messages: messageSender,
 		Tracking: database,
@@ -88,6 +89,7 @@ func run(ctx context.Context) (err error) {
 		Portals:  monitor.NewRegistryPortals(registry),
 		Channels: bot.NewDiscordChannelResolver(session),
 		Sender:   jobSender,
+		Roles:    roleResolver,
 		Matcher:  matcher,
 		Interval: intervalDuration(settings.CheckIntervalMinutes),
 		Ready:    client.Ready(),

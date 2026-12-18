@@ -62,6 +62,7 @@ type ClientOptions struct {
 	ApplicationLookup ApplicationResolver
 	InteractionSender InteractionSender
 	ExperimentalStore ExperimentalStore
+	ExperimentalRoles RoleResolver
 	Experimental      *Experimental
 }
 
@@ -161,12 +162,17 @@ func NewClient(options ClientOptions) (*Client, error) {
 		responded:         make(map[string]bool),
 		ready:             make(chan struct{}),
 	}
+	roles := options.ExperimentalRoles
+	if roles == nil {
+		roles = NewDiscordRoleResolver(session)
+	}
 	client.experimental = options.Experimental
 	if client.experimental == nil && experimentalStore != nil {
 		created, err := NewExperimental(ExperimentalOptions{
 			Store:    experimentalStore,
 			Registry: registry,
 			Messages: sender,
+			Roles:    roles,
 			Sync: func(ctx context.Context, guildID int64, enabled bool) error {
 				return client.SyncExperimentalCommands(ctx, guildID, enabled)
 			},

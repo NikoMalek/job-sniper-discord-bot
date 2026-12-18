@@ -72,6 +72,36 @@ func stringOption(name, description string, required bool) *discordgo.Applicatio
 	}
 }
 
+func subCommand(
+	name, description string, options ...*discordgo.ApplicationCommandOption,
+) *discordgo.ApplicationCommandOption {
+	return &discordgo.ApplicationCommandOption{
+		Type:        discordgo.ApplicationCommandOptionSubCommand,
+		Name:        name,
+		Description: description,
+		Options:     options,
+	}
+}
+
+func roleOption(name, description string) *discordgo.ApplicationCommandOption {
+	return &discordgo.ApplicationCommandOption{
+		Type:        discordgo.ApplicationCommandOptionRole,
+		Name:        name,
+		Description: description,
+		Required:    true,
+	}
+}
+
+func channelOption(name, description string, required bool) *discordgo.ApplicationCommandOption {
+	return &discordgo.ApplicationCommandOption{
+		Type:         discordgo.ApplicationCommandOptionChannel,
+		Name:         name,
+		Description:  description,
+		Required:     required,
+		ChannelTypes: []discordgo.ChannelType{discordgo.ChannelTypeGuildText},
+	}
+}
+
 func autocompleteOption(name, description string) *discordgo.ApplicationCommandOption {
 	option := stringOption(name, description, true)
 	option.Autocomplete = true

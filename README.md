@@ -233,7 +233,7 @@ Al presionar **Ver oferta** la oferta queda registrada como `sin responder`;
 al enviar el modal, esa misma fila pasa a `Postulado` u `Omitido` al responder. Si se cierra con la X/Escape, Discord no avisa
 al bot y la oferta se mantiene como `sin responder`.
 
-En el modo experimental aparecen tres
+En el modo experimental aparecen cuatro
 comandos adicionales, que se sincronizan solo en el servidor que activó la
 función y desaparecen al desactivarla:
 
@@ -252,6 +252,26 @@ función y desaparecen al desactivarla:
   portal, cargo enlazado, estado (*Postulado*, *Omitido* o *Sin responder*) y el texto dejado. El
   parámetro opcional `source` sugiere portales activos en el servidor (por
   ejemplo, `LinkedIn`).
+- `/alert-role`: configura avisos adicionales que mencionan a un rol cuando una
+  vacante coincide con sus palabras clave. El rol es el identificador de la
+  regla: no hay nombre ni etiqueta extra. Subcomandos:
+  - `/alert-role add rol:@junior keywords:junior, jr, trainee` crea la regla o
+    **suma** palabras clave a una existente; nunca reemplaza lo anterior.
+  - `/alert-role remove rol:@junior keywords:trainee` quita solo esas palabras.
+  - `/alert-role clear rol:@junior` elimina la regla completa.
+  - `/alert-role list` muestra cada `@rol` con sus palabras clave y el canal
+    destino. Si no hay canal propio, indica que se enviará en el canal actual
+    (`<#canal>`) y cómo cambiarlo con `/alert-role channel`.
+  - `/alert-role channel canal:#avisos-roles` define un canal dedicado; si se
+    omite `canal`, vuelve a usar el canal normal de avisos.
+
+  El límite es de **10 roles por servidor** y **10 palabras clave por rol**. El
+  aviso normal sigue llegando como siempre: cada rol que haga match genera un
+  mensaje adicional con una mención real al rol. Si el rol configurado deja de
+  existir, la regla se marca automáticamente como no disponible y deja de
+  enviar avisos hasta que se corrija. Ejemplos: `@junior` con
+  `junior, jr, trainee` (por nivel) y `@GoDevs` con `go, golang, backend go`
+  (por tecnología/cargo).
 
 Con la Zona Experimental activada, el título de la tarjeta no es un enlace y la
 descripción termina solo en `…`: la URL de la oferta está dentro del botón

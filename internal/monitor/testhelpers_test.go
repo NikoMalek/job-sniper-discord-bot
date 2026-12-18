@@ -103,6 +103,16 @@ type fakeStore struct {
 	cleanupCalls int
 	marks        []store.NotifiedKey
 	removals     []store.NotifiedKey
+
+	experimentalEnabled bool
+	roleAlerts          map[int64][]store.RoleAlert
+	roleChannels        map[int64]*int64
+	deactivatedRoles    []roleKey
+}
+
+type roleKey struct {
+	guildID int64
+	roleID  int64
 }
 
 func newFakeStore() *fakeStore {
@@ -196,6 +206,59 @@ func (s *fakeStore) snapshot() ([]store.NotifiedKey, []store.NotifiedKey) {
 	defer s.mu.Unlock()
 	return append([]store.NotifiedKey(nil), s.marks...),
 		append([]store.NotifiedKey(nil), s.removals...)
+}
+
+func (s *fakeStore) IsExperimentalEnabled(
+	_ context.Context, _ int64,
+) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.experimentalEnabled, nil
+}
+
+func (s *fakeStore) GetRoleAlerts(
+	_ context.Context, guildID int64,
+) ([]store.RoleAlert, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows := s.roleAlerts[guildID]
+	result := make([]store.RoleAlert, 0, len(rows))
+	for _, row := range rows {
+		result = append(result, store.RoleAlert{
+			RoleID:   row.RoleID,
+			Active:   row.Active,
+			Keywords: append([]string(nil), row.Keywords...),
+		})
+	}
+	return result, nil
+}
+
+func (s *fakeStore) GetRoleAlertChannel(
+	_ context.Context, guildID int64,
+) (*int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	channel := s.roleChannels[guildID]
+	if channel == nil {
+		return nil, nil
+	}
+	value := *channel
+	return &value, nil
+}
+
+func (s *fakeStore) DeactivateRoleAlert(
+	_ context.Context, guildID, roleID int64,
+) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for index := range s.roleAlerts[guildID] {
+		if s.roleAlerts[guildID][index].RoleID == roleID {
+			s.roleAlerts[guildID][index].Active = false
+			break
+		}
+	}
+	s.deactivatedRoles = append(s.deactivatedRoles, roleKey{guildID: guildID, roleID: roleID})
+	return nil
 }
 
 type fetchCall struct {
@@ -336,6 +399,25 @@ func (l *fakePortalLookup) All() []Portal {
 	return append([]Portal(nil), l.portals...)
 }
 
+type fakeRoleResolver struct {
+	mu    sync.Mutex
+	roles map[int64]bool
+	err   error
+	calls []int64
+}
+
+func (r *fakeRoleResolver) RoleExists(
+	_ context.Context, _, roleID int64,
+) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, roleID)
+	if r.err != nil {
+		return false, r.err
+	}
+	return r.roles[roleID], nil
+}
+
 type fakeChannelResolver struct {
 	mu        sync.Mutex
 	available bool
@@ -365,6 +447,7 @@ type fakeJobSender struct {
 
 	mu          sync.Mutex
 	guildIDs    []int64
+	roleIDs     []int64
 	channels    []string
 	groups      [][]job.Job
 	inFlight    int
@@ -374,11 +457,24 @@ type fakeJobSender struct {
 func (s *fakeJobSender) SendJobsForGuild(
 	ctx context.Context, guildID int64, channelID string, jobs []job.Job,
 ) (bool, error) {
+	return s.record(ctx, guildID, 0, channelID, jobs)
+}
+
+func (s *fakeJobSender) SendRoleJobsForGuild(
+	ctx context.Context, guildID, roleID int64, channelID string, jobs []job.Job,
+) (bool, error) {
+	return s.record(ctx, guildID, roleID, channelID, jobs)
+}
+
+func (s *fakeJobSender) record(
+	ctx context.Context, guildID, roleID int64, channelID string, jobs []job.Job,
+) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
 	s.mu.Lock()
 	s.guildIDs = append(s.guildIDs, guildID)
+	s.roleIDs = append(s.roleIDs, roleID)
 	s.channels = append(s.channels, channelID)
 	s.groups = append(s.groups, append([]job.Job(nil), jobs...))
 	s.inFlight++
@@ -412,6 +508,12 @@ func (s *fakeJobSender) snapshot() ([]string, [][]job.Job) {
 	defer s.mu.Unlock()
 	return append([]string(nil), s.channels...),
 		append([][]job.Job(nil), s.groups...)
+}
+
+func (s *fakeJobSender) roleSnapshot() []int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]int64(nil), s.roleIDs...)
 }
 
 func (s *fakeJobSender) maxConcurrent() int {

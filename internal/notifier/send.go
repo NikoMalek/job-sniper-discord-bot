@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/job"
@@ -96,6 +97,23 @@ func (s *Sender) SendJobs(
 func (s *Sender) SendJobsForGuild(
 	ctx context.Context, guildID int64, channelID string, jobs []job.Job,
 ) (bool, error) {
+	return s.sendJobs(ctx, guildID, channelID, jobs, 0)
+}
+
+// SendRoleJobsForGuild delivers an additional notification that pings one
+// configured role. The normal notification is sent separately by the monitor.
+func (s *Sender) SendRoleJobsForGuild(
+	ctx context.Context, guildID, roleID int64, channelID string, jobs []job.Job,
+) (bool, error) {
+	if roleID == 0 {
+		return false, nil
+	}
+	return s.sendJobs(ctx, guildID, channelID, jobs, roleID)
+}
+
+func (s *Sender) sendJobs(
+	ctx context.Context, guildID int64, channelID string, jobs []job.Job, roleID int64,
+) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, fmt.Errorf("send jobs: %w", err)
 	}
@@ -133,7 +151,9 @@ func (s *Sender) SendJobsForGuild(
 		if err := ctx.Err(); err != nil {
 			return false, fmt.Errorf("send jobs: %w", err)
 		}
-		message, err := s.prepareMessage(jobs, attachment, withFile, experimental, language, token)
+		message, err := s.prepareMessage(
+			jobs, attachment, withFile, experimental, language, token, roleID,
+		)
 		if err != nil {
 			return false, err
 		}
@@ -181,6 +201,7 @@ func (s *Sender) prepareMessage(
 	attachment *LogoAttachment,
 	withFile, experimental bool,
 	language, token string,
+	roleID int64,
 ) (*discordgo.MessageSend, error) {
 	build := BuildJobsEmbed
 	if experimental {
@@ -192,6 +213,13 @@ func (s *Sender) prepareMessage(
 	}
 	message := &discordgo.MessageSend{
 		Embeds: []*discordgo.MessageEmbed{embed},
+	}
+	if roleID != 0 {
+		message.Content = roleMention(roleID)
+		message.AllowedMentions = &discordgo.MessageAllowedMentions{
+			Parse: []discordgo.AllowedMentionType{},
+			Roles: []string{strconv.FormatInt(roleID, 10)},
+		}
 	}
 	if experimental {
 		message.Components = []discordgo.MessageComponent{
@@ -212,6 +240,10 @@ func (s *Sender) prepareMessage(
 		embed.Thumbnail = nil
 	}
 	return message, nil
+}
+
+func roleMention(roleID int64) string {
+	return "<@&" + strconv.FormatInt(roleID, 10) + ">"
 }
 
 func discordStatusCode(err error) int {
