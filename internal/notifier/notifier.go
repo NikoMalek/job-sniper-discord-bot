@@ -35,6 +35,8 @@ const (
 		"icon192-64920e83a21d9477c8d163577f6cd2f6691c9bcd0499e37325dcb1246709e3e8.png"
 	firstJobIcon   = "https://cdn.firstjob.me/asset-web/header_fj.png"
 	trabajandoIcon = "https://staticcdn.trabajando.cl/logo_tbj/logo_generico_azul.jpg"
+	freehireIcon   = "https://freehire.me/apple-touch-icon.png"
+	bneIcon        = "https://www.bne.cl/img/common/bne-logo.webp"
 	laborumIcon    = "https://www.laborum.cl/bumeran/favicon/apple-touch-icon.png"
 )
 
@@ -45,7 +47,10 @@ const (
 	getOnBoardColor    = 0<<16 | 147<<8 | 211
 	firstJobColor      = 233<<16 | 64<<8 | 108
 	trabajandoColor    = 0<<16 | 97<<8 | 242
+	freehireColor      = 91<<16 | 111<<8 | 0
+	bneColor           = 15<<16 | 105<<8 | 180
 	laborumColor       = 255<<16 | 0<<8 | 110
+	multiSourceColor   = 245<<16 | 197<<8 | 24
 	blurpleColor       = 88<<16 | 101<<8 | 242
 )
 
@@ -88,6 +93,7 @@ func buildJobsEmbed(jobs []job.Job, now time.Time, experimental bool) (*discordg
 			IconURL: icon,
 		}
 	} else {
+		embed.Color = multiSourceColor
 		embed.Author = &discordgo.MessageEmbedAuthor{
 			Name: fmt.Sprintf("Nueva vacante · %d portales", len(sources)),
 		}
@@ -101,7 +107,11 @@ func buildJobsEmbed(jobs []job.Job, now time.Time, experimental bool) (*discordg
 		"**Empresa**\n"+display(primary.Company, unspecified, fieldLimit),
 		"**Ubicación**\n"+display(primary.Location, unspecified, fieldLimit),
 	)
-	if len(sources) > 1 {
+	if len(sources) == 1 {
+		if origin := display(primary.Origin, "", fieldLimit); origin != "" {
+			descriptionParts = append(descriptionParts, "**Origen**\n"+origin)
+		}
+	} else {
 		descriptionParts = append(descriptionParts,
 			"**Disponible en**\n"+sourceLinks(jobs),
 		)
@@ -177,6 +187,10 @@ func sourceStyle(source string) (int, string) {
 		return firstJobColor, firstJobIcon
 	case "trabajando.com":
 		return trabajandoColor, trabajandoIcon
+	case "freehire":
+		return freehireColor, freehireIcon
+	case "bne":
+		return bneColor, bneIcon
 	case "laborum":
 		return laborumColor, laborumIcon
 	default:

@@ -9,13 +9,10 @@ import (
 	"time"
 )
 
-const defaultAllowedHosts = "www.chiletrabajos.cl,www.linkedin.com,cl.linkedin.com,*.computrabajo.com,firstjob.me,www.firstjob.me,www.getonbrd.com,www.trabajando.cl,www.laborum.cl"
+const defaultAllowedHosts = "www.chiletrabajos.cl,www.linkedin.com,cl.linkedin.com,*.computrabajo.com,firstjob.me,www.firstjob.me,www.getonbrd.com,www.trabajando.cl,freehire.me,www.bne.cl,www.laborum.cl"
+const defaultPostAllowedHosts = "www.bne.cl,www.laborum.cl"
 
-func isAllowedHost(host string) bool {
-	raw := os.Getenv("ALLOWED_HOSTS")
-	if raw == "" {
-		raw = defaultAllowedHosts
-	}
+func isHostInList(host, raw string) bool {
 	host = strings.ToLower(strings.TrimSpace(host))
 	for _, entry := range strings.Split(raw, ",") {
 		entry = strings.ToLower(strings.TrimSpace(entry))
@@ -31,6 +28,22 @@ func isAllowedHost(host string) bool {
 		}
 	}
 	return false
+}
+
+func isAllowedHost(host string) bool {
+	raw := os.Getenv("ALLOWED_HOSTS")
+	if raw == "" {
+		raw = defaultAllowedHosts
+	}
+	return isHostInList(host, raw)
+}
+
+func isPostAllowedHost(host string) bool {
+	raw := os.Getenv("POST_ALLOWED_HOSTS")
+	if raw == "" {
+		raw = defaultPostAllowedHosts
+	}
+	return isHostInList(host, raw)
 }
 
 func Handler(w http.ResponseWriter, r *http.Request) {
@@ -66,6 +79,14 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 	case "", http.MethodGet:
 		method = http.MethodGet
 	case http.MethodPost:
+		if secret == "" {
+			http.Error(w, "PROXY_SECRET is required for POST requests", http.StatusForbidden)
+			return
+		}
+		if !isPostAllowedHost(parsed.Hostname()) {
+			http.Error(w, "POST not allowed for host", http.StatusForbidden)
+			return
+		}
 		method = http.MethodPost
 		body = r.Body
 	default:
@@ -73,10 +94,13 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, err := http.NewRequest(method, targetURL, body)
+	req, err := http.NewRequestWithContext(r.Context(), method, targetURL, body)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	if method == http.MethodPost && r.ContentLength > 0 {
+		req.ContentLength = r.ContentLength
 	}
 
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
@@ -97,10 +121,16 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 	req.Header.Set("Sec-Ch-Ua", `"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"`)
 	req.Header.Set("Sec-Ch-Ua-Mobile", "?0")
 	req.Header.Set("Sec-Ch-Ua-Platform", `"Windows"`)
-	req.Header.Set("Sec-Fetch-Dest", "document")
-	req.Header.Set("Sec-Fetch-Mode", "navigate")
-	req.Header.Set("Sec-Fetch-Site", "none")
-	req.Header.Set("Upgrade-Insecure-Requests", "1")
+	if method == http.MethodPost {
+		req.Header.Set("Sec-Fetch-Dest", "empty")
+		req.Header.Set("Sec-Fetch-Mode", "cors")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+	} else {
+		req.Header.Set("Sec-Fetch-Dest", "document")
+		req.Header.Set("Sec-Fetch-Mode", "navigate")
+		req.Header.Set("Sec-Fetch-Site", "none")
+		req.Header.Set("Upgrade-Insecure-Requests", "1")
+	}
 
 	resp, err := client.Do(req)
 	if err != nil {

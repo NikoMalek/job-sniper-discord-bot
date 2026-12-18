@@ -20,6 +20,7 @@ type laborumStubFetcher struct {
 	mu          sync.Mutex
 	calls       []httpclient.Request
 	circuitOpen bool
+	beginCycles int
 	handler     func(call int, req httpclient.Request) (*httpclient.Response, error)
 }
 
@@ -35,7 +36,12 @@ func (f *laborumStubFetcher) Fetch(_ context.Context, req httpclient.Request) (*
 	return handler(call, req)
 }
 
-func (f *laborumStubFetcher) BeginCycle() {}
+func (f *laborumStubFetcher) BeginCycle() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.beginCycles++
+	f.circuitOpen = false
+}
 
 func (f *laborumStubFetcher) CircuitOpen() bool {
 	f.mu.Lock()
@@ -292,8 +298,8 @@ func TestLaborumScraperFetchJobsParsesFiltersAndNormalizes(t *testing.T) {
 	if first.CompanyLogoURL != "https://imgbum.jobscdn.com/portal/logo.jpg" {
 		t.Errorf("first.CompanyLogoURL = %q", first.CompanyLogoURL)
 	}
-	if !strings.Contains(first.Description, "Python & Go.") {
-		t.Errorf("first.Description = %q", first.Description)
+	if first.Description != "Buscamos backend Python & Go.\nRemoto Chile." {
+		t.Errorf("first.Description = %q, want separated lines", first.Description)
 	}
 
 	second := jobs[1]
@@ -478,12 +484,155 @@ func TestLaborumScraperErrorPaths(t *testing.T) {
 		}
 	})
 
-	t.Run("circuit open stops immediately", func(t *testing.T) {
+	t.Run("circuit open stops immediately without BeginCycle reset", func(t *testing.T) {
 		fetcher := &laborumStubFetcher{circuitOpen: true}
 		scraper := newTestLaborumScraper(fetcher, now)
 		jobs, err := scraper.FetchJobs(context.Background(), []string{"python"}, "Chile", 24, nil)
 		if err != nil || len(jobs) != 0 || fetcher.callCount() != 0 {
 			t.Fatalf("circuit open: jobs=%d err=%v calls=%d", len(jobs), err, fetcher.callCount())
 		}
+		if !fetcher.CircuitOpen() || fetcher.beginCycles != 0 {
+			t.Fatalf("FetchJobs must not reset circuit breaker: circuitOpen=%v beginCycles=%d", fetcher.CircuitOpen(), fetcher.beginCycles)
+		}
+		scraper.BeginCycle()
+		if fetcher.CircuitOpen() || fetcher.beginCycles != 1 {
+			t.Fatalf("BeginCycle must delegate to fetcher: circuitOpen=%v beginCycles=%d", fetcher.CircuitOpen(), fetcher.beginCycles)
+		}
 	})
+
+	t.Run("mid-fetch context cancellation propagates error", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		fetcher := &laborumStubFetcher{
+			handler: func(_ int, _ httpclient.Request) (*httpclient.Response, error) {
+				cancel()
+				return nil, context.Canceled
+			},
+		}
+		scraper := newTestLaborumScraper(fetcher, now)
+		if _, err := scraper.FetchJobs(ctx, []string{"python"}, "Chile", 24, nil); !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	})
+}
+
+func TestLaborumScraperMultiKeywordOverlappingPagination(t *testing.T) {
+	now := time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)
+	makePage := func(startID, total int) []byte {
+		items := make([]laborumOfferItem, 0, laborumPageSize)
+		for i := 0; i < laborumPageSize; i++ {
+			items = append(items, laborumOfferItem{
+				ID:                   int64(startID + i),
+				Titulo:               "Backend Developer",
+				Detalle:              "Python y Go",
+				Empresa:              "Acme",
+				FechaHoraPublicacion: "12-12-2026 11:00:00",
+				Localizacion:         "Santiago",
+			})
+		}
+		raw, _ := json.Marshal(laborumSearchPage{Size: laborumPageSize, Total: total, Content: items})
+		return raw
+	}
+
+	fetcher := &laborumStubFetcher{
+		handler: func(_ int, req httpclient.Request) (*httpclient.Response, error) {
+			var body laborumSearchRequest
+			_ = json.Unmarshal(req.Body, &body)
+			page := req.Params["page"]
+			switch {
+			case body.Query == "python" && page == "0":
+				return &httpclient.Response{StatusCode: http.StatusOK, Body: makePage(1, 20)}, nil
+			case body.Query == "backend" && page == "0":
+				// Overlaps 100% with python's page 0, but total=40 means page 1 has fresh jobs.
+				return &httpclient.Response{StatusCode: http.StatusOK, Body: makePage(1, 40)}, nil
+			case body.Query == "backend" && page == "1":
+				return &httpclient.Response{StatusCode: http.StatusOK, Body: makePage(101, 40)}, nil
+			default:
+				return &httpclient.Response{StatusCode: http.StatusOK, Body: []byte(`{"total":40,"content":[]}`)}, nil
+			}
+		},
+	}
+
+	scraper := newTestLaborumScraper(fetcher, now)
+	jobs, err := scraper.FetchJobs(context.Background(), []string{"python", "backend"}, "Chile", 24, nil)
+	if err != nil {
+		t.Fatalf("FetchJobs() unexpected error: %v", err)
+	}
+	if len(jobs) != 40 {
+		t.Fatalf("len(jobs) = %d, want 40 (page 1 of second keyword must not be skipped)", len(jobs))
+	}
+}
+
+func TestLaborumScraperCacheSharedAcrossDifferentMaxAgeHours(t *testing.T) {
+	// now = 2026-12-12 12:00 Chile time (15:00 UTC).
+	// Page 0 jobs are 3 hours old (09:00); page 1 jobs are 6 hours old (06:00).
+	// Both maxAgeHours=1 and maxAgeHours=24 share DateFilter="publicacion-menor-a-2-dias".
+	now := time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)
+	makePage := func(startID int, ts string) []byte {
+		items := make([]laborumOfferItem, 0, laborumPageSize)
+		for i := 0; i < laborumPageSize; i++ {
+			items = append(items, laborumOfferItem{
+				ID:                   int64(startID + i),
+				Titulo:               "Go Engineer",
+				Detalle:              "Microservicios",
+				Empresa:              "Acme",
+				FechaHoraPublicacion: ts,
+				Localizacion:         "Santiago",
+			})
+		}
+		raw, _ := json.Marshal(laborumSearchPage{Size: laborumPageSize, Total: 40, Content: items})
+		return raw
+	}
+
+	fetcher := &laborumStubFetcher{
+		handler: func(_ int, req httpclient.Request) (*httpclient.Response, error) {
+			if req.Params["page"] == "0" {
+				return &httpclient.Response{StatusCode: http.StatusOK, Body: makePage(1, "12-12-2026 09:00:00")}, nil
+			}
+			return &httpclient.Response{StatusCode: http.StatusOK, Body: makePage(101, "12-12-2026 06:00:00")}, nil
+		},
+	}
+
+	scraper := newTestLaborumScraper(fetcher, now)
+	// First caller has strict 1h window -> gets 0 jobs, but cache must retain full pages for 24h caller.
+	shortJobs, err := scraper.FetchJobs(context.Background(), []string{"golang"}, "Chile", 1, nil)
+	if err != nil {
+		t.Fatalf("1h FetchJobs() error: %v", err)
+	}
+	if len(shortJobs) != 0 {
+		t.Fatalf("1h len(jobs) = %d, want 0", len(shortJobs))
+	}
+
+	// Second caller within TTL has 24h window -> hits cache and gets all 40 jobs across both pages.
+	callsBefore := fetcher.callCount()
+	wideJobs, err := scraper.FetchJobs(context.Background(), []string{"golang"}, "Chile", 24, nil)
+	if err != nil {
+		t.Fatalf("24h FetchJobs() error: %v", err)
+	}
+	if fetcher.callCount() != callsBefore {
+		t.Fatalf("expected cache hit for 24h caller, calls went from %d to %d", callsBefore, fetcher.callCount())
+	}
+	if len(wideJobs) != 40 {
+		t.Fatalf("24h len(jobs) = %d, want 40", len(wideJobs))
+	}
+}
+
+func TestLaborumCleanDescriptionAndDateOnlyFormat(t *testing.T) {
+	got := laborumCleanDescription("<ul><li>Python</li><li>Go</li></ul><p>Soporta List&lt;String&gt;<br/>Remoto</p><script>alert(1)</script>")
+	want := "Python\nGo\nSoporta List<String>\nRemoto"
+	if got != want {
+		t.Errorf("laborumCleanDescription() = %q, want %q", got, want)
+	}
+
+	loc := time.FixedZone("America/Santiago", -3*60*60)
+	record, ok := laborumJobFromItem(laborumOfferItem{
+		ID:               12345,
+		Titulo:           "QA Automation",
+		FechaPublicacion: "12-12-2026",
+	}, loc)
+	if !ok {
+		t.Fatal("expected date-only item to parse")
+	}
+	if record.PublishedAt != "12 dic 2026" {
+		t.Errorf("PublishedAt = %q, want %q", record.PublishedAt, "12 dic 2026")
+	}
 }

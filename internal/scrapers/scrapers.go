@@ -216,6 +216,16 @@ func DefaultRegistry() *Registry {
 			ProxyMode:  TrabajandoProxyMode,
 			ProxyHosts: []string{TrabajandoProxyHost},
 		})
+		freehireClient := httpclient.NewClient(httpclient.Options{
+			Source:     FreehireSource,
+			ProxyMode:  FreehireProxyMode,
+			ProxyHosts: []string{FreehireProxyHost},
+		})
+		bneClient := httpclient.NewClient(httpclient.Options{
+			Source:     BNESource,
+			ProxyMode:  BNEProxyMode,
+			ProxyHosts: []string{BNEProxyHost},
+		})
 		laborumClient := httpclient.NewClient(httpclient.Options{
 			Source:     LaborumSource,
 			ProxyMode:  LaborumProxyMode,
@@ -228,6 +238,8 @@ func DefaultRegistry() *Registry {
 			NewFirstJobScraper(FirstJobOptions{Fetcher: firstJobClient}),
 			NewLinkedInScraper(LinkedInOptions{Fetcher: linkedInClient}),
 			NewTrabajandoScraper(TrabajandoOptions{Fetcher: trabajandoClient}),
+			NewFreehireScraper(FreehireOptions{Fetcher: freehireClient}),
+			NewBNEScraper(BNEOptions{Fetcher: bneClient}),
 			NewLaborumScraper(LaborumOptions{Fetcher: laborumClient}),
 		)
 	})

@@ -47,7 +47,8 @@ func parseLaborumCatalog(raw []byte) (LaborumCatalog, error) {
 				"%s: invalid region slug: %q", laborumLocationsFile, slug,
 			)
 		}
-		if _, exists := seenSlugs[slug]; exists {
+		slugKey := strings.ToLower(slug)
+		if _, exists := seenSlugs[slugKey]; exists {
 			return LaborumCatalog{}, fmt.Errorf(
 				"%s: duplicate region slug: %q", laborumLocationsFile, slug,
 			)
@@ -57,7 +58,7 @@ func parseLaborumCatalog(raw []byte) (LaborumCatalog, error) {
 				"%s: empty label for region slug %q", laborumLocationsFile, slug,
 			)
 		}
-		seenSlugs[slug] = struct{}{}
+		seenSlugs[slugKey] = struct{}{}
 		catalog.Regions = append(catalog.Regions, LaborumRegion{
 			Slug:    slug,
 			Label:   label,

@@ -393,10 +393,13 @@ func (s *LaborumScraper) FetchJobs(
 		"Referer":             laborumBaseURL + "/empleos.html",
 	}
 
-	s.fetcher.BeginCycle()
+	transport := "direct"
+	if describer, ok := s.fetcher.(interface{ DescribeTransport() string }); ok {
+		transport = describer.DescribeTransport()
+	}
 	slog.Info(fmt.Sprintf(
-		"Laborum transport: proxy fallback (region=%s remote=%t)",
-		dashOrValue(resolved.RegionSlug), resolved.RemoteOnly,
+		"Laborum transport: %s (region=%s remote=%t)",
+		transport, dashOrValue(resolved.RegionSlug), resolved.RemoteOnly,
 	))
 
 	key := laborumContext{
@@ -405,8 +408,9 @@ func (s *LaborumScraper) FetchJobs(
 		RemoteOnly: resolved.RemoteOnly,
 		DateFilter: dateFilter,
 	}
+	paginationCutoff := s.now().Add(-laborumDateFilterWindow(dateFilter))
 	candidates, pagesFetched, foundCount, err := s.cachedCandidates(
-		ctx, terms, resolved.RegionSlug, resolved.RemoteOnly, dateFilter, cutoff, key, headers,
+		ctx, terms, resolved.RegionSlug, resolved.RemoteOnly, dateFilter, paginationCutoff, key, headers,
 	)
 	if err != nil {
 		return nil, err
@@ -442,6 +446,13 @@ func (s *LaborumScraper) FetchJobs(
 	return results, nil
 }
 
+// BeginCycle resets per-cycle transport state on the underlying fetcher.
+func (s *LaborumScraper) BeginCycle() {
+	if s.fetcher != nil {
+		s.fetcher.BeginCycle()
+	}
+}
+
 func laborumDateFilter(maxAgeHours float64) string {
 	switch {
 	case maxAgeHours <= 24:
@@ -452,6 +463,19 @@ func laborumDateFilter(maxAgeHours float64) string {
 		return "publicacion-menor-a-7-dias"
 	default:
 		return "publicacion-menor-a-1-mes"
+	}
+}
+
+func laborumDateFilterWindow(dateFilter string) time.Duration {
+	switch dateFilter {
+	case "publicacion-menor-a-2-dias":
+		return 48 * time.Hour
+	case "publicacion-menor-a-3-dias":
+		return 72 * time.Hour
+	case "publicacion-menor-a-7-dias":
+		return 168 * time.Hour
+	default:
+		return 31 * 24 * time.Hour
 	}
 }
 
@@ -523,7 +547,6 @@ func (s *LaborumScraper) cachedCandidates(
 	if err == nil && complete {
 		expiresAt := s.cacheClock().Add(laborumSearchTTL)
 		s.mu.Lock()
-		s.pruneSearchCache(s.cacheClock())
 		if _, exists := s.searchCache[key]; !exists {
 			s.searchKeys = append(s.searchKeys, key)
 		}
@@ -533,6 +556,7 @@ func (s *LaborumScraper) cachedCandidates(
 			PagesFetched: pages,
 			FoundCount:   found,
 		}
+		s.pruneSearchCache(s.cacheClock())
 		s.mu.Unlock()
 	}
 
@@ -612,6 +636,7 @@ func (s *LaborumScraper) searchCandidates(
 	}
 
 	for _, keyword := range terms {
+		seenForKeyword := make(map[string]struct{})
 		payload := laborumSearchRequest{
 			Filtros: baseFilters,
 			Query:   keyword,
@@ -648,6 +673,9 @@ func (s *LaborumScraper) searchCandidates(
 				Retries: laborumRetryCount(2),
 				Label:   fmt.Sprintf("search '%s' page %d", keyword, page+1),
 			})
+			if err != nil && ctx.Err() != nil {
+				return laborumCandidateSet{}, 0, 0, false, fmt.Errorf("laborum search: %w", ctx.Err())
+			}
 			if err != nil || response == nil {
 				slog.Warn(
 					"Laborum search stopped for keyword at page",
@@ -680,7 +708,7 @@ func (s *LaborumScraper) searchCandidates(
 				break
 			}
 
-			newJobs := 0
+			newForKeyword := 0
 			recentOnPage := 0
 			for _, item := range parsed.Content {
 				record, ok := laborumJobFromItem(item, s.location)
@@ -690,15 +718,18 @@ func (s *LaborumScraper) searchCandidates(
 				if record.PublishedAtDatetime != nil && !record.PublishedAtDatetime.UTC().Before(cutoff) {
 					recentOnPage++
 				}
+				if _, seen := seenForKeyword[record.ID]; !seen {
+					seenForKeyword[record.ID] = struct{}{}
+					newForKeyword++
+				}
 				if _, exists := candidates.Records[record.ID]; exists {
 					continue
 				}
 				candidates.Records[record.ID] = record
 				candidates.Order = append(candidates.Order, record.ID)
-				newJobs++
 			}
 
-			if len(parsed.Content) < laborumPageSize || newJobs == 0 || recentOnPage == 0 {
+			if len(parsed.Content) < laborumPageSize || newForKeyword == 0 || recentOnPage == 0 {
 				break
 			}
 			if parsed.Total > 0 && (page+1)*laborumPageSize >= parsed.Total {
@@ -752,7 +783,7 @@ func laborumJobFromItem(item laborumOfferItem, loc *time.Location) (job.Job, boo
 	}
 	id := strconv.FormatInt(item.ID, 10)
 
-	posted, ok := laborumParseDate(item.FechaHoraPublicacion, item.FechaPublicacion, loc)
+	posted, hasTime, ok := laborumParseDate(item.FechaHoraPublicacion, item.FechaPublicacion, loc)
 	if !ok {
 		return job.Job{}, false
 	}
@@ -787,7 +818,7 @@ func laborumJobFromItem(item laborumOfferItem, loc *time.Location) (job.Job, boo
 		Location:            location,
 		URL:                 laborumOfferURL(title, id),
 		Source:              LaborumSource,
-		PublishedAt:         laborumFormatPublished(posted),
+		PublishedAt:         laborumFormatPublished(posted, hasTime),
 		CompanyLogoURL:      laborumLogoURL(item.LogoURL),
 		Description:         laborumCleanDescription(item.Detalle),
 		PublishedAtDatetime: &publishedUTC,
@@ -818,58 +849,90 @@ func laborumLogoURL(raw string) string {
 }
 
 func laborumCleanDescription(raw string) string {
-	unescaped := html.UnescapeString(strings.TrimSpace(raw))
-	if unescaped == "" {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
 		return ""
 	}
-	if strings.Contains(unescaped, "<") && strings.Contains(unescaped, ">") {
-		if doc, err := goquery.NewDocumentFromReader(strings.NewReader(unescaped)); err == nil {
-			unescaped = doc.Text()
+	var text string
+	if strings.Contains(trimmed, "<") && strings.Contains(trimmed, ">") {
+		spaced := strings.NewReplacer(
+			"</p>", "</p>\n",
+			"</div>", "</div>\n",
+			"</li>", "</li>\n",
+			"</h1>", "</h1>\n",
+			"</h2>", "</h2>\n",
+			"</h3>", "</h3>\n",
+			"</h4>", "</h4>\n",
+			"</tr>", "</tr>\n",
+			"<br>", "\n",
+			"<br/>", "\n",
+			"<br />", "\n",
+			"<BR>", "\n",
+			"<BR/>", "\n",
+			"<BR />", "\n",
+		).Replace(trimmed)
+		if doc, err := goquery.NewDocumentFromReader(strings.NewReader("<div>" + spaced + "</div>")); err == nil {
+			doc.Find("script, style").Remove()
+			text = doc.Text()
+		} else {
+			text = html.UnescapeString(trimmed)
 		}
+	} else {
+		text = html.UnescapeString(trimmed)
 	}
-	unescaped = strings.ReplaceAll(unescaped, "\r\n", "\n")
-	unescaped = strings.ReplaceAll(unescaped, "\r", "\n")
-	lines := strings.Split(unescaped, "\n")
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	lines := strings.Split(text, "\n")
 	cleaned := make([]string, 0, len(lines))
 	for _, line := range lines {
-		if text := strings.Join(strings.Fields(line), " "); text != "" {
-			cleaned = append(cleaned, text)
+		if normalized := strings.Join(strings.Fields(line), " "); normalized != "" {
+			cleaned = append(cleaned, normalized)
 		}
 	}
 	return strings.Join(cleaned, "\n")
 }
 
-func laborumParseDate(dateTimeText, dateOnlyText string, loc *time.Location) (time.Time, bool) {
+func laborumParseDate(dateTimeText, dateOnlyText string, loc *time.Location) (time.Time, bool, bool) {
 	if loc == nil {
 		loc = laborumFallbackLocation
+	}
+	layouts := []struct {
+		layout  string
+		hasTime bool
+	}{
+		{"02-01-2006 15:04:05", true},
+		{"02-01-2006 15:04", true},
+		{"2006-01-02 15:04:05", true},
+		{time.RFC3339, true},
+		{"02-01-2006", false},
+		{"2006-01-02", false},
 	}
 	for _, raw := range []string{strings.TrimSpace(dateTimeText), strings.TrimSpace(dateOnlyText)} {
 		if raw == "" {
 			continue
 		}
-		for _, layout := range []string{
-			"02-01-2006 15:04:05",
-			"02-01-2006 15:04",
-			"2006-01-02 15:04:05",
-			time.RFC3339,
-			"02-01-2006",
-			"2006-01-02",
-		} {
-			if layout == time.RFC3339 {
-				if parsed, err := time.Parse(layout, raw); err == nil {
-					return parsed.In(loc), true
+		for _, entry := range layouts {
+			if entry.layout == time.RFC3339 {
+				if parsed, err := time.Parse(entry.layout, raw); err == nil {
+					return parsed.In(loc), entry.hasTime, true
 				}
 				continue
 			}
-			if parsed, err := time.ParseInLocation(layout, raw, loc); err == nil {
-				return parsed, true
+			if parsed, err := time.ParseInLocation(entry.layout, raw, loc); err == nil {
+				return parsed, entry.hasTime, true
 			}
 		}
 	}
-	return time.Time{}, false
+	return time.Time{}, false, false
 }
 
-func laborumFormatPublished(value time.Time) string {
+func laborumFormatPublished(value time.Time, hasTime bool) string {
+	if !hasTime {
+		return fmt.Sprintf(
+			"%d %s %d",
+			value.Day(), laborumMonths[int(value.Month())-1], value.Year(),
+		)
+	}
 	return fmt.Sprintf(
 		"%d %s %d, %02d:%02d",
 		value.Day(), laborumMonths[int(value.Month())-1], value.Year(),

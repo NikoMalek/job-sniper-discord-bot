@@ -12,7 +12,7 @@
  *      with a long random value.
  *   3. Optional: add a variable ALLOWED_HOSTS with a comma-separated list of
  *      hosts (defaults to ChileTrabajos + LinkedIn + Computrabajo + FirstJob +
- *      Get on Board + Trabajando.com + Laborum).
+ *      Get on Board + Trabajando.com + Freehire + BNE + Laborum).
  *      Entries may be exact hosts or subdomain wildcards such as
  *      "*.computrabajo.com".
  *   4. Deploy. The Worker URL is https://<name>.<subdomain>.workers.dev.
@@ -28,7 +28,8 @@
 
 const ORIGIN_SCHEME = "https";
 const DEFAULT_ALLOWED_HOSTS =
-  "www.chiletrabajos.cl,www.linkedin.com,cl.linkedin.com,*.computrabajo.com,firstjob.me,www.firstjob.me,www.getonbrd.com,www.trabajando.cl,www.laborum.cl";
+  "www.chiletrabajos.cl,www.linkedin.com,cl.linkedin.com,*.computrabajo.com,firstjob.me,www.firstjob.me,www.getonbrd.com,www.trabajando.cl,freehire.me,www.bne.cl,www.laborum.cl";
+const DEFAULT_POST_ALLOWED_HOSTS = "www.bne.cl,www.laborum.cl";
 const UPSTREAM_TIMEOUT_MS = 25_000;
 const HOST_PATTERN = /^[a-z0-9.-]+$/;
 const FORWARDED_HEADERS = [
@@ -54,6 +55,14 @@ function text(status, message) {
 
 function allowedHosts(env) {
   const raw = env.ALLOWED_HOSTS || DEFAULT_ALLOWED_HOSTS;
+  return raw
+    .split(",")
+    .map((host) => host.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function postAllowedHosts(env) {
+  const raw = env.POST_ALLOWED_HOSTS || DEFAULT_POST_ALLOWED_HOSTS;
   return raw
     .split(",")
     .map((host) => host.trim().toLowerCase())
@@ -98,6 +107,9 @@ export default {
     }
     if (!isAllowedHost(host, allowedHosts(env))) {
       return text(403, "host not allowed: " + host);
+    }
+    if (request.method === "POST" && !isAllowedHost(host, postAllowedHosts(env))) {
+      return text(403, "POST not allowed for host: " + host);
     }
 
     const target = ORIGIN_SCHEME + "://" + host + url.pathname + url.search;
