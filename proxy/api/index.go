@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -71,6 +72,21 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 
 	client := &http.Client{
 		Timeout: 15 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if req.URL == nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") || req.URL.Hostname() == "" {
+				return errors.New("invalid redirect URL")
+			}
+			if !isAllowedHost(req.URL.Hostname()) {
+				return errors.New("redirect host not allowed")
+			}
+			if req.Method == http.MethodPost && !isPostAllowedHost(req.URL.Hostname()) {
+				return errors.New("POST redirect not allowed for host")
+			}
+			return nil
+		},
 	}
 
 	method := http.MethodGet
@@ -112,9 +128,11 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 	if ct := r.Header.Get("Content-Type"); ct != "" && method == http.MethodPost {
 		req.Header.Set("Content-Type", ct)
 	}
-	for _, header := range []string{"X-Site-Id", "X-Pre-Session-Token", "Origin", "Referer"} {
-		if value := r.Header.Get(header); value != "" {
-			req.Header.Set(header, value)
+	if method == http.MethodPost {
+		for _, header := range []string{"X-Site-Id", "X-Pre-Session-Token", "Origin", "Referer"} {
+			if value := r.Header.Get(header); value != "" {
+				req.Header.Set(header, value)
+			}
 		}
 	}
 	req.Header.Set("Accept-Language", "es-CL,es;q=0.9,en;q=0.8")

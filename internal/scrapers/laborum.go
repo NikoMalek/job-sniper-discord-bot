@@ -4,6 +4,7 @@ import (
 	"context"
 	cryptorand "crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"log/slog"
@@ -190,10 +191,11 @@ type LaborumScraper struct {
 	catalog    *laborumCatalogView
 	preSession string
 
-	mu          sync.Mutex
-	searchCache map[laborumContext]laborumCachedSearch
-	searchKeys  []laborumContext
-	searchCalls map[laborumContext]*laborumSearchCall
+	mu                 sync.Mutex
+	searchCache        map[laborumContext]laborumCachedSearch
+	searchKeys         []laborumContext
+	searchCalls        map[laborumContext]*laborumSearchCall
+	onSingleflightWait func()
 }
 
 // NewLaborumScraper builds a scraper. Missing dependencies receive the
@@ -522,24 +524,37 @@ func (s *LaborumScraper) cachedCandidates(
 	key laborumContext,
 	headers map[string]string,
 ) (laborumCandidateSet, int, int, error) {
-	now := s.cacheClock()
-	s.mu.Lock()
-	if cached, ok := s.searchCache[key]; ok && cached.ExpiresAt.After(now) {
-		s.mu.Unlock()
-		return cached.Candidates.clone(), cached.PagesFetched, cached.FoundCount, nil
-	}
-	if call, ok := s.searchCalls[key]; ok {
-		s.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return laborumCandidateSet{}, 0, 0, fmt.Errorf("wait for Laborum search: %w", ctx.Err())
-		case <-call.done:
-			return call.candidates.clone(), call.pages, call.found, call.err
+	var call *laborumSearchCall
+	for {
+		now := s.cacheClock()
+		s.mu.Lock()
+		if cached, ok := s.searchCache[key]; ok && cached.ExpiresAt.After(now) {
+			s.mu.Unlock()
+			return cached.Candidates.clone(), cached.PagesFetched, cached.FoundCount, nil
 		}
+		if existing, ok := s.searchCalls[key]; ok {
+			waitHook := s.onSingleflightWait
+			s.mu.Unlock()
+			if waitHook != nil {
+				waitHook()
+			}
+			select {
+			case <-ctx.Done():
+				return laborumCandidateSet{}, 0, 0, fmt.Errorf("wait for Laborum search: %w", ctx.Err())
+			case <-existing.done:
+				if existing.err != nil &&
+					(errors.Is(existing.err, context.Canceled) || errors.Is(existing.err, context.DeadlineExceeded)) &&
+					ctx.Err() == nil {
+					continue
+				}
+				return existing.candidates.clone(), existing.pages, existing.found, existing.err
+			}
+		}
+		call = &laborumSearchCall{done: make(chan struct{})}
+		s.searchCalls[key] = call
+		s.mu.Unlock()
+		break
 	}
-	call := &laborumSearchCall{done: make(chan struct{})}
-	s.searchCalls[key] = call
-	s.mu.Unlock()
 
 	candidates, pages, found, complete, err := s.searchCandidates(
 		ctx, terms, regionSlug, remoteOnly, dateFilter, cutoff, headers,
@@ -614,6 +629,7 @@ func (s *LaborumScraper) searchCandidates(
 	candidates := newLaborumCandidateSet()
 	pagesFetched, foundCount := 0, 0
 	complete := true
+	var firstErr error
 
 	baseFilters := make([]laborumFilter, 0, 3)
 	if dateFilter != "" {
@@ -677,6 +693,13 @@ func (s *LaborumScraper) searchCandidates(
 				return laborumCandidateSet{}, 0, 0, false, fmt.Errorf("laborum search: %w", ctx.Err())
 			}
 			if err != nil || response == nil {
+				if firstErr == nil {
+					if err != nil {
+						firstErr = fmt.Errorf("laborum search '%s' page %d: %w", keyword, page+1, err)
+					} else {
+						firstErr = fmt.Errorf("laborum search '%s' page %d: empty response", keyword, page+1)
+					}
+				}
 				slog.Warn(
 					"Laborum search stopped for keyword at page",
 					"keyword", keyword, "page", page+1, "error", err,
@@ -685,6 +708,9 @@ func (s *LaborumScraper) searchCandidates(
 				break
 			}
 			if !response.IsSuccess() {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("laborum search '%s' page %d: HTTP %d", keyword, page+1, response.StatusCode)
+				}
 				slog.Warn(
 					"Laborum search returned a non-success status",
 					"keyword", keyword, "page", page+1, "status", response.StatusCode,
@@ -695,6 +721,9 @@ func (s *LaborumScraper) searchCandidates(
 
 			parsed, err := laborumParseSearchPage(response.Body)
 			if err != nil {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("laborum search '%s' page %d: %w", keyword, page+1, err)
+				}
 				slog.Warn(
 					"Laborum search returned invalid JSON",
 					"keyword", keyword, "page", page+1, "error", err,
@@ -742,6 +771,9 @@ func (s *LaborumScraper) searchCandidates(
 			}
 		}
 	}
+	if pagesFetched == 0 && firstErr != nil {
+		return laborumCandidateSet{}, 0, 0, false, firstErr
+	}
 	return candidates, pagesFetched, foundCount, complete, nil
 }
 
@@ -769,6 +801,9 @@ func laborumParseSearchPage(body []byte) (laborumSearchPage, error) {
 	var page laborumSearchPage
 	if err := json.Unmarshal(body, &page); err != nil {
 		return laborumSearchPage{}, fmt.Errorf("decode Laborum search JSON: %w", err)
+	}
+	if page.Content == nil {
+		return laborumSearchPage{}, fmt.Errorf("decode Laborum search JSON: missing content field")
 	}
 	return page, nil
 }

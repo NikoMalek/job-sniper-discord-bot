@@ -369,69 +369,193 @@ func TestLaborumScraperRemoteFilterAndPaginationLimit(t *testing.T) {
 
 func TestLaborumScraperCachingAndSingleflight(t *testing.T) {
 	now := time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)
-	current := now
-	started := make(chan struct{})
-	release := make(chan struct{})
-	var calls atomic.Int32
-
-	fetcher := &laborumStubFetcher{
-		handler: func(_ int, _ httpclient.Request) (*httpclient.Response, error) {
-			if calls.Add(1) == 1 {
-				close(started)
-				<-release
-			}
-			return &httpclient.Response{
-				StatusCode: http.StatusOK,
-				Body:       []byte(`{"total":1,"content":[{"id":999,"titulo":"DevOps","fechaHoraPublicacion":"12-12-2026 11:00:00"}]}`),
-			}, nil
-		},
-	}
-
 	loc := time.FixedZone("America/Santiago", -3*60*60)
-	scraper := NewLaborumScraper(LaborumOptions{
-		Fetcher:    fetcher,
-		Clock:      func() time.Time { return current },
-		CacheClock: func() time.Time { return current },
-		Sleep:      laborumNoopSleep,
-		Random:     func() float64 { return 0.5 },
-		Location:   loc,
+
+	t.Run("singleflight deduplicates concurrent callers", func(t *testing.T) {
+		started := make(chan struct{})
+		waiting := make(chan struct{})
+		release := make(chan struct{})
+		firstDone := make(chan struct{})
+		var calls atomic.Int32
+		var waitOnce sync.Once
+
+		fetcher := &laborumStubFetcher{
+			handler: func(_ int, _ httpclient.Request) (*httpclient.Response, error) {
+				if calls.Add(1) == 1 {
+					close(started)
+					<-release
+				}
+				return &httpclient.Response{
+					StatusCode: http.StatusOK,
+					Body:       []byte(`{"total":1,"content":[{"id":999,"titulo":"DevOps","fechaHoraPublicacion":"12-12-2026 11:00:00"}]}`),
+				}, nil
+			},
+		}
+
+		scraper := NewLaborumScraper(LaborumOptions{
+			Fetcher:    fetcher,
+			Clock:      func() time.Time { return now },
+			CacheClock: func() time.Time { return now },
+			Sleep:      laborumNoopSleep,
+			Random:     func() float64 { return 0.5 },
+			Location:   loc,
+		})
+		scraper.onSingleflightWait = func() {
+			waitOnce.Do(func() { close(waiting) })
+		}
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		errs := make([]error, 2)
+		counts := make([]int, 2)
+		go func() {
+			defer wg.Done()
+			defer close(firstDone)
+			jobs, err := scraper.FetchJobs(context.Background(), []string{"devops"}, "Santiago, Chile", 24, nil)
+			errs[0], counts[0] = err, len(jobs)
+		}()
+
+		select {
+		case <-started:
+		case <-firstDone:
+			t.Fatalf("first FetchJobs returned before invoking fetcher (err=%v)", errs[0])
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for first FetchJobs to reach fetcher")
+		}
+
+		go func() {
+			defer wg.Done()
+			jobs, err := scraper.FetchJobs(context.Background(), []string{"devops"}, "Santiago, Chile", 24, nil)
+			errs[1], counts[1] = err, len(jobs)
+		}()
+
+		select {
+		case <-waiting:
+		case <-time.After(2 * time.Second):
+			close(release)
+			t.Fatal("timed out waiting for second FetchJobs to join singleflight")
+		}
+		close(release)
+		wg.Wait()
+
+		if errs[0] != nil || errs[1] != nil || counts[0] != 1 || counts[1] != 1 || calls.Load() != 1 {
+			t.Fatalf("singleflight failed: errs=%v counts=%v calls=%d", errs, counts, calls.Load())
+		}
 	})
 
-	var wg sync.WaitGroup
-	wg.Add(2)
-	errs := make([]error, 2)
-	counts := make([]int, 2)
-	go func() {
-		defer wg.Done()
+	t.Run("singleflight retries when leader context cancels", func(t *testing.T) {
+		started := make(chan struct{})
+		waiting := make(chan struct{})
+		firstDone := make(chan struct{})
+		var calls atomic.Int32
+		var waitOnce sync.Once
+
+		ctxA, cancelA := context.WithCancel(context.Background())
+		defer cancelA()
+
+		fetcher := &laborumStubFetcher{
+			handler: func(call int, _ httpclient.Request) (*httpclient.Response, error) {
+				calls.Add(1)
+				if call == 1 {
+					close(started)
+					<-ctxA.Done()
+					return nil, ctxA.Err()
+				}
+				return &httpclient.Response{
+					StatusCode: http.StatusOK,
+					Body:       []byte(`{"total":1,"content":[{"id":1001,"titulo":"SRE","fechaHoraPublicacion":"12-12-2026 11:00:00"}]}`),
+				}, nil
+			},
+		}
+
+		scraper := NewLaborumScraper(LaborumOptions{
+			Fetcher:    fetcher,
+			Clock:      func() time.Time { return now },
+			CacheClock: func() time.Time { return now },
+			Sleep:      laborumNoopSleep,
+			Random:     func() float64 { return 0.5 },
+			Location:   loc,
+		})
+		scraper.onSingleflightWait = func() {
+			waitOnce.Do(func() { close(waiting) })
+		}
+
+		var errA, errB error
+		var jobsBCount int
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			defer close(firstDone)
+			_, errA = scraper.FetchJobs(ctxA, []string{"sre"}, "Santiago, Chile", 24, nil)
+		}()
+
+		select {
+		case <-started:
+		case <-firstDone:
+			t.Fatalf("caller A finished before reaching fetcher (err=%v)", errA)
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for caller A")
+		}
+
+		go func() {
+			defer wg.Done()
+			jobs, err := scraper.FetchJobs(context.Background(), []string{"sre"}, "Santiago, Chile", 24, nil)
+			errB, jobsBCount = err, len(jobs)
+		}()
+
+		select {
+		case <-waiting:
+		case <-time.After(2 * time.Second):
+			cancelA()
+			t.Fatal("timed out waiting for caller B to join singleflight")
+		}
+		cancelA()
+		wg.Wait()
+
+		if !errors.Is(errA, context.Canceled) {
+			t.Fatalf("caller A err = %v, want context.Canceled", errA)
+		}
+		if errB != nil || jobsBCount != 1 || calls.Load() != 2 {
+			t.Fatalf("caller B should retry and succeed: err=%v jobs=%d calls=%d", errB, jobsBCount, calls.Load())
+		}
+	})
+
+	t.Run("cache hit within TTL and refresh after expiration", func(t *testing.T) {
+		current := now
+		var calls atomic.Int32
+		fetcher := &laborumStubFetcher{
+			handler: func(_ int, _ httpclient.Request) (*httpclient.Response, error) {
+				calls.Add(1)
+				return &httpclient.Response{
+					StatusCode: http.StatusOK,
+					Body:       []byte(`{"total":1,"content":[{"id":999,"titulo":"DevOps","fechaHoraPublicacion":"12-12-2026 11:00:00"}]}`),
+				}, nil
+			},
+		}
+		scraper := NewLaborumScraper(LaborumOptions{
+			Fetcher:    fetcher,
+			Clock:      func() time.Time { return current },
+			CacheClock: func() time.Time { return current },
+			Sleep:      laborumNoopSleep,
+			Random:     func() float64 { return 0.5 },
+			Location:   loc,
+		})
+
 		jobs, err := scraper.FetchJobs(context.Background(), []string{"devops"}, "Santiago, Chile", 24, nil)
-		errs[0], counts[0] = err, len(jobs)
-	}()
-	<-started
-	go func() {
-		defer wg.Done()
-		jobs, err := scraper.FetchJobs(context.Background(), []string{"devops"}, "Santiago, Chile", 24, nil)
-		errs[1], counts[1] = err, len(jobs)
-	}()
-	time.Sleep(10 * time.Millisecond)
-	close(release)
-	wg.Wait()
-
-	if errs[0] != nil || errs[1] != nil || counts[0] != 1 || counts[1] != 1 || calls.Load() != 1 {
-		t.Fatalf("singleflight failed: errs=%v counts=%v calls=%d", errs, counts, calls.Load())
-	}
-
-	// Cache hit within TTL.
-	jobs, err := scraper.FetchJobs(context.Background(), []string{"devops"}, "Santiago, Chile", 24, nil)
-	if err != nil || len(jobs) != 1 || calls.Load() != 1 {
-		t.Fatalf("expected cache hit: jobs=%d err=%v calls=%d", len(jobs), err, calls.Load())
-	}
-
-	// Cache expires after TTL.
-	current = current.Add(laborumSearchTTL + time.Second)
-	jobs, err = scraper.FetchJobs(context.Background(), []string{"devops"}, "Santiago, Chile", 24, nil)
-	if err != nil || len(jobs) != 1 || calls.Load() != 2 {
-		t.Fatalf("expected cache miss after TTL: jobs=%d err=%v calls=%d", len(jobs), err, calls.Load())
-	}
+		if err != nil || len(jobs) != 1 || calls.Load() != 1 {
+			t.Fatalf("initial fetch: jobs=%d err=%v calls=%d", len(jobs), err, calls.Load())
+		}
+		jobs, err = scraper.FetchJobs(context.Background(), []string{"devops"}, "Santiago, Chile", 24, nil)
+		if err != nil || len(jobs) != 1 || calls.Load() != 1 {
+			t.Fatalf("expected cache hit: jobs=%d err=%v calls=%d", len(jobs), err, calls.Load())
+		}
+		current = current.Add(laborumSearchTTL + time.Second)
+		jobs, err = scraper.FetchJobs(context.Background(), []string{"devops"}, "Santiago, Chile", 24, nil)
+		if err != nil || len(jobs) != 1 || calls.Load() != 2 {
+			t.Fatalf("expected cache miss after TTL: jobs=%d err=%v calls=%d", len(jobs), err, calls.Load())
+		}
+	})
 }
 
 func TestLaborumScraperErrorPaths(t *testing.T) {
@@ -464,23 +588,65 @@ func TestLaborumScraperErrorPaths(t *testing.T) {
 		}
 	})
 
-	t.Run("non-200 and invalid JSON do not cache", func(t *testing.T) {
+	t.Run("non-200, invalid JSON and missing content return error and do not cache", func(t *testing.T) {
 		attempt := 0
 		fetcher := &laborumStubFetcher{
 			handler: func(_ int, _ httpclient.Request) (*httpclient.Response, error) {
 				attempt++
-				if attempt == 1 {
+				switch attempt {
+				case 1:
 					return &httpclient.Response{StatusCode: http.StatusForbidden}, nil
+				case 2:
+					return &httpclient.Response{StatusCode: http.StatusOK, Body: []byte(`{invalid`)}, nil
+				case 3:
+					return &httpclient.Response{StatusCode: http.StatusOK, Body: []byte(`{}`)}, nil
+				default:
+					return &httpclient.Response{StatusCode: http.StatusOK, Body: []byte(`{"content":[],"total":0}`)}, nil
 				}
-				return &httpclient.Response{StatusCode: http.StatusOK, Body: []byte(`{invalid`)}, nil
 			},
 		}
 		scraper := newTestLaborumScraper(fetcher, now)
-		if jobs, err := scraper.FetchJobs(context.Background(), []string{"python"}, "Chile", 24, nil); err != nil || len(jobs) != 0 {
-			t.Fatalf("first call: jobs=%d err=%v", len(jobs), err)
+		for step := 1; step <= 3; step++ {
+			if _, err := scraper.FetchJobs(context.Background(), []string{"python"}, "Chile", 24, nil); err == nil {
+				t.Fatalf("attempt %d: expected error when no valid page was fetched", step)
+			}
 		}
-		if jobs, err := scraper.FetchJobs(context.Background(), []string{"python"}, "Chile", 24, nil); err != nil || len(jobs) != 0 || attempt != 2 {
-			t.Fatalf("second call should retry: jobs=%d err=%v attempt=%d", len(jobs), err, attempt)
+		// Valid empty search succeeds and caches.
+		if jobs, err := scraper.FetchJobs(context.Background(), []string{"python"}, "Chile", 24, nil); err != nil || len(jobs) != 0 {
+			t.Fatalf("attempt 4 (valid empty): jobs=%d err=%v", len(jobs), err)
+		}
+		if attempt != 4 {
+			t.Fatalf("attempt = %d, want 4", attempt)
+		}
+		// Fifth call hits cache from valid empty search.
+		if jobs, err := scraper.FetchJobs(context.Background(), []string{"python"}, "Chile", 24, nil); err != nil || len(jobs) != 0 || attempt != 4 {
+			t.Fatalf("attempt 5 (cached empty): jobs=%d err=%v attempt=%d", len(jobs), err, attempt)
+		}
+	})
+
+	t.Run("partial delivery succeeds when page 0 succeeds and page 1 fails", func(t *testing.T) {
+		items := make([]laborumOfferItem, 0, laborumPageSize)
+		for i := 0; i < laborumPageSize; i++ {
+			items = append(items, laborumOfferItem{
+				ID:                   int64(500 + i),
+				Titulo:               "Backend Go",
+				FechaHoraPublicacion: "12-12-2026 11:00:00",
+			})
+		}
+		page0, _ := json.Marshal(laborumSearchPage{Size: laborumPageSize, Total: 40, Content: items})
+
+		fetcher := &laborumStubFetcher{
+			handler: func(_ int, req httpclient.Request) (*httpclient.Response, error) {
+				if req.Params["page"] == "0" {
+					return &httpclient.Response{StatusCode: http.StatusOK, Body: page0}, nil
+				}
+				return &httpclient.Response{StatusCode: http.StatusServiceUnavailable}, nil
+			},
+		}
+		scraper := newTestLaborumScraper(fetcher, now)
+		jobs, err := scraper.FetchJobs(context.Background(), []string{"golang"}, "Chile", 24, nil)
+		if err != nil || len(jobs) != laborumPageSize {
+			t.Fatalf("partial delivery: jobs=%d err=%v, want %d and nil", len(jobs), err, laborumPageSize)
 		}
 	})
 

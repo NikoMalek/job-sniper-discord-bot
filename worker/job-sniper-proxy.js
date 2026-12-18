@@ -31,11 +31,11 @@ const DEFAULT_ALLOWED_HOSTS =
   "www.chiletrabajos.cl,www.linkedin.com,cl.linkedin.com,*.computrabajo.com,firstjob.me,www.firstjob.me,www.getonbrd.com,www.trabajando.cl,freehire.me,www.bne.cl,www.laborum.cl";
 const DEFAULT_POST_ALLOWED_HOSTS = "www.bne.cl,www.laborum.cl";
 const UPSTREAM_TIMEOUT_MS = 25_000;
+const MAX_REDIRECTS = 10;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const HOST_PATTERN = /^[a-z0-9.-]+$/;
-const FORWARDED_HEADERS = [
-  "user-agent",
-  "accept",
-  "accept-language",
+const FORWARDED_HEADERS = ["user-agent", "accept", "accept-language"];
+const POST_FORWARDED_HEADERS = [
   "content-type",
   "x-site-id",
   "x-pre-session-token",
@@ -105,35 +105,90 @@ export default {
     if (!HOST_PATTERN.test(host)) {
       return text(400, "invalid X-Target-Host");
     }
-    if (!isAllowedHost(host, allowedHosts(env))) {
+    const allowed = allowedHosts(env);
+    if (!isAllowedHost(host, allowed)) {
       return text(403, "host not allowed: " + host);
     }
-    if (request.method === "POST" && !isAllowedHost(host, postAllowedHosts(env))) {
+    const postAllowed = postAllowedHosts(env);
+    if (request.method === "POST" && !isAllowedHost(host, postAllowed)) {
       return text(403, "POST not allowed for host: " + host);
     }
 
-    const target = ORIGIN_SCHEME + "://" + host + url.pathname + url.search;
-
     const headers = new Headers();
-    for (const name of FORWARDED_HEADERS) {
+    const forwarded =
+      request.method === "POST"
+        ? [...FORWARDED_HEADERS, ...POST_FORWARDED_HEADERS]
+        : FORWARDED_HEADERS;
+    for (const name of forwarded) {
       const value = request.headers.get(name);
       if (value) {
         headers.set(name, value);
       }
     }
 
+    let currentURL = ORIGIN_SCHEME + "://" + host + url.pathname + url.search;
+    let currentMethod = request.method;
+    let currentBody;
+    if (currentMethod === "POST") {
+      currentBody = await request.arrayBuffer();
+    }
+
     let upstream;
     try {
-      const fetchInit = {
-        method: request.method,
-        headers,
-        redirect: "follow",
-        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-      };
-      if (request.method === "POST") {
-        fetchInit.body = request.body;
+      const signal = AbortSignal.timeout(UPSTREAM_TIMEOUT_MS);
+      for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
+        const fetchInit = {
+          method: currentMethod,
+          headers,
+          redirect: "manual",
+          signal,
+        };
+        if (currentMethod === "POST" && currentBody !== undefined) {
+          fetchInit.body = currentBody;
+        }
+        upstream = await fetch(currentURL, fetchInit);
+        if (!REDIRECT_STATUSES.has(upstream.status)) {
+          break;
+        }
+        const location = upstream.headers.get("location");
+        if (!location) {
+          break;
+        }
+        if (redirects === MAX_REDIRECTS) {
+          await upstream.body?.cancel();
+          return text(502, "too many redirects");
+        }
+        let nextURL;
+        try {
+          nextURL = new URL(location, currentURL);
+        } catch {
+          await upstream.body?.cancel();
+          return text(502, "invalid redirect location");
+        }
+        if (nextURL.protocol !== "https:" && nextURL.protocol !== "http:") {
+          await upstream.body?.cancel();
+          return text(403, "redirect protocol not allowed");
+        }
+        const nextHost = nextURL.hostname.toLowerCase();
+        if (!HOST_PATTERN.test(nextHost) || !isAllowedHost(nextHost, allowed)) {
+          await upstream.body?.cancel();
+          return text(403, "redirect host not allowed: " + nextHost);
+        }
+        if (upstream.status === 301 || upstream.status === 302 || upstream.status === 303) {
+          if (currentMethod === "POST") {
+            currentMethod = "GET";
+            currentBody = undefined;
+            for (const name of POST_FORWARDED_HEADERS) {
+              headers.delete(name);
+            }
+          }
+        } else if (currentMethod === "POST" && !isAllowedHost(nextHost, postAllowed)) {
+          await upstream.body?.cancel();
+          return text(403, "POST redirect not allowed for host: " + nextHost);
+        }
+        await upstream.body?.cancel();
+        currentURL = nextURL.toString();
       }
-      upstream = await fetch(target, fetchInit);
     } catch (error) {
       return text(502, "upstream error: " + (error && error.message));
     }
