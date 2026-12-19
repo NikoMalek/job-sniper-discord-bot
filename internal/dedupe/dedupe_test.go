@@ -69,6 +69,45 @@ func TestSameURLIgnoringTrackingParamsIsGrouped(t *testing.T) {
 	assertGroups(t, GroupJobs([]job.Job{first, second}), [][]string{{"1", "2"}})
 }
 
+func TestURLSpecificityIgnoresTrackingParams(t *testing.T) {
+	tests := []struct {
+		name string
+		url  string
+		want bool
+	}{
+		{name: "bare root", url: "https://example.com/", want: false},
+		{name: "root with tracking", url: "https://example.com/?utm_source=x&trk=abc", want: false},
+		{name: "detail path", url: "https://example.com/job/1", want: true},
+		{name: "detail path with tracking", url: "https://example.com/job/1?utm_source=x", want: true},
+		{name: "identifying query", url: "https://example.com/?id=123", want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isSpecificJobURL(tt.url); got != tt.want {
+				t.Fatalf("isSpecificJobURL(%q) = %v, want %v", tt.url, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRootURLsDifferingOnlyInUTMSourceAreNotGrouped(t *testing.T) {
+	firstURL := "https://example.com/?utm_source=linkedin"
+	secondURL := "https://example.com/?utm_source=computrabajo"
+
+	if firstKey, secondKey := urlKey(firstURL), urlKey(secondURL); firstKey != secondKey {
+		t.Fatalf("normalized URLs differ: %q vs %q", firstKey, secondKey)
+	}
+	for _, rawURL := range []string{firstURL, secondURL} {
+		if isSpecificJobURL(rawURL) {
+			t.Errorf("isSpecificJobURL(%q) = true, want false once normalized", rawURL)
+		}
+	}
+
+	first := makeJob("1", "Analista de Datos", "Acme", "LinkedIn", firstURL, "")
+	second := makeJob("2", "Operario de Bodega", "Globex", "Computrabajo", secondURL, "")
+	assertGroups(t, GroupJobs([]job.Job{first, second}), [][]string{{"1"}, {"2"}})
+}
+
 func TestSharedGenericLandingURLDoesNotMergeDistinctJobs(t *testing.T) {
 	first := makeJob("ext-1", "Auxiliar de Enfermería Centro Médico", "Carabineros de Chile", "Empleos Públicos", "https://postulaciones.carabineros.cl/", "")
 	second := makeJob("ext-2", "Operador de Calderas Servicios Generales", "Carabineros de Chile", "Empleos Públicos", "https://postulaciones.carabineros.cl/", "")
@@ -78,6 +117,14 @@ func TestSharedGenericLandingURLDoesNotMergeDistinctJobs(t *testing.T) {
 	third := makeJob("ext-3", "Analista de Sistemas", "Ministerio X", "Empleos Públicos", "https://postulaciones.ejemplo.gob.cl/concursos", "")
 	fourth := makeJob("ext-4", "Encargado de Finanzas", "Ministerio X", "Empleos Públicos", "https://postulaciones.ejemplo.gob.cl/concursos", "")
 	assertGroups(t, GroupJobs([]job.Job{third, fourth}), [][]string{{"ext-3"}, {"ext-4"}})
+}
+
+func TestThirdSourceDoesNotTransitivelyMergeSameSourceJobs(t *testing.T) {
+	const sharedURL = "https://postulaciones.ejemplo.gob.cl/concursos"
+	first := makeJob("ext-3", "Analista de Sistemas", "Ministerio X", "Empleos Públicos", sharedURL, "")
+	second := makeJob("ext-4", "Encargado de Finanzas", "Ministerio X", "Empleos Públicos", sharedURL, "")
+	third := makeJob("ext-5", "Médico General", "Hospital Y", "Otro Portal", sharedURL, "")
+	assertGroups(t, GroupJobs([]job.Job{first, second, third}), [][]string{{"ext-3", "ext-5"}, {"ext-4"}})
 }
 
 func TestSameJobOnTwoPortalsIsGrouped(t *testing.T) {
