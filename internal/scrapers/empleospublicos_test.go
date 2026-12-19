@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/httpclient"
+	"github.com/NikoMalek/job-sniper-discord-bot/internal/job"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/locations"
 )
 
@@ -720,6 +721,113 @@ func TestEmpleosPublicosExternalIDsAndOverlongTitle(t *testing.T) {
 	}
 	if extWithI.Job.ID != extRenamed.Job.ID {
 		t.Errorf("specific external URL ID changed on title rename: %q != %q", extWithI.Job.ID, extRenamed.Job.ID)
+	}
+
+	// Shared listing URLs do not identify a notice by themselves: distinct
+	// notices must get distinct IDs while repeating one notice stays stable.
+	sharedURL := "https://postulaciones.ejemplo.gob.cl/concursos"
+	sharedFirst, ok6 := epRecordFromItem(map[string]any{
+		"Cargo":                 "Analista de Sistemas",
+		"Institución / Entidad": "Ministerio X",
+		"Fecha Inicio":          "11/12/2026 0:00:00",
+		"url":                   sharedURL,
+	})
+	sharedSecond, ok7 := epRecordFromItem(map[string]any{
+		"Cargo":                 "Encargado de Finanzas",
+		"Institución / Entidad": "Ministerio X",
+		"Fecha Inicio":          "11/12/2026 0:00:00",
+		"url":                   sharedURL,
+	})
+	sharedRepeat, ok8 := epRecordFromItem(map[string]any{
+		"Cargo":                 "Analista de Sistemas",
+		"Institución / Entidad": "Ministerio X",
+		"Fecha Inicio":          "11/12/2026 0:00:00",
+		"url":                   sharedURL,
+	})
+	if !ok6 || !ok7 || !ok8 {
+		t.Fatalf("expected shared listing records to parse: ok6=%v ok7=%v ok8=%v", ok6, ok7, ok8)
+	}
+	if sharedFirst.Job.ID == sharedSecond.Job.ID {
+		t.Errorf("distinct notices on shared listing URL collided on ID %q", sharedFirst.Job.ID)
+	}
+	if sharedFirst.Job.ID != sharedRepeat.Job.ID {
+		t.Errorf("same notice on shared listing URL changed ID: %q != %q", sharedFirst.Job.ID, sharedRepeat.Job.ID)
+	}
+
+	// The convocatoria identifier wins over the shared URL when present.
+	withConcurso, ok9 := epRecordFromItem(map[string]any{
+		"Cargo":        "Profesional",
+		"Fecha Inicio": "11/12/2026 0:00:00",
+		"url":          sharedURL,
+		"concurso":     "ADP-42",
+	})
+	if !ok9 || withConcurso.Job.ID != "adp-ADP-42" {
+		t.Errorf("concurso ID = %q (ok=%v), want adp-ADP-42", withConcurso.Job.ID, ok9)
+	}
+}
+
+func TestEmpleosPublicosSharedListingURLKeepsDistinctNotices(t *testing.T) {
+	now := time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)
+	body, _ := json.Marshal(epSearchPage{
+		Total: 2,
+		Data: []map[string]any{
+			{
+				"Cargo":                 "Analista de Sistemas",
+				"Institución / Entidad": "Ministerio X",
+				"Fecha Inicio":          "12/12/2026 0:00:00",
+				"url":                   "https://postulaciones.ejemplo.gob.cl/concursos",
+			},
+			{
+				"Cargo":                 "Encargado de Finanzas",
+				"Institución / Entidad": "Ministerio X",
+				"Fecha Inicio":          "12/12/2026 0:00:00",
+				"url":                   "https://postulaciones.ejemplo.gob.cl/concursos",
+			},
+		},
+	})
+	fetcher := &epStubFetcher{handler: func(_ int, req httpclient.Request) (*httpclient.Response, error) {
+		if req.URL != epSearchURL {
+			t.Fatalf("unexpected fetch URL %q", req.URL)
+		}
+		return &httpclient.Response{StatusCode: http.StatusOK, Body: body}, nil
+	}}
+	jobs, err := newTestEPScraper(fetcher, now).FetchJobs(
+		context.Background(), []string{"analista"}, "Chile", 24, nil,
+	)
+	if err != nil {
+		t.Fatalf("FetchJobs() error: %v", err)
+	}
+	if len(jobs) != 2 {
+		t.Fatalf("len(jobs) = %d, want 2 (shared URL notices must not collapse): %+v", len(jobs), jobs)
+	}
+	if jobs[0].ID == jobs[1].ID {
+		t.Fatalf("shared listing URL produced duplicate IDs: %q", jobs[0].ID)
+	}
+}
+
+func TestEmpleosPublicosCandidateSetDisambiguatesCollidingIDs(t *testing.T) {
+	set := newEPCandidateSet()
+	first := epRecord{
+		Job:           job.Job{ID: "same", Title: "Analista", Company: "Ministerio X", URL: "https://x.gob.cl/concursos"},
+		PublishedDate: "2026-12-12",
+	}
+	second := epRecord{
+		Job:           job.Job{ID: "same", Title: "Encargado", Company: "Ministerio X", URL: "https://x.gob.cl/concursos"},
+		PublishedDate: "2026-12-12",
+	}
+	firstID := set.add(first)
+	secondID := set.add(second)
+	if firstID != "same" {
+		t.Fatalf("first ID = %q, want same", firstID)
+	}
+	if secondID == firstID {
+		t.Fatalf("colliding notices kept the same ID %q", secondID)
+	}
+	if repeated := set.add(second); repeated != secondID {
+		t.Fatalf("repeat ID = %q, want %q", repeated, secondID)
+	}
+	if len(set.Records) != 2 || len(set.Order) != 2 {
+		t.Fatalf("records=%d order=%d, want 2 and 2", len(set.Records), len(set.Order))
 	}
 }
 

@@ -155,6 +155,46 @@ func (c epCandidateSet) clone() epCandidateSet {
 	return clone
 }
 
+// add stores a record under its ID. When two distinct notices arrive with the
+// same URL-derived ID, the newcomer gets a deterministic suffix instead of
+// being dropped.
+func (c *epCandidateSet) add(record epRecord) string {
+	base := record.Job.ID
+	for salt := 0; ; salt++ {
+		id := base
+		if salt > 0 {
+			id = epDisambiguatedID(base, record, salt)
+		}
+		existing, exists := c.Records[id]
+		if !exists {
+			record.Job.ID = id
+			c.Records[id] = record
+			c.Order = append(c.Order, id)
+			return id
+		}
+		if epSameNotice(existing, record) {
+			return id
+		}
+	}
+}
+
+func epSameNotice(left, right epRecord) bool {
+	return strings.EqualFold(left.Job.URL, right.Job.URL) &&
+		strings.EqualFold(left.Job.Title, right.Job.Title) &&
+		strings.EqualFold(left.Job.Company, right.Job.Company) &&
+		left.PublishedDate == right.PublishedDate
+}
+
+func epDisambiguatedID(base string, record epRecord, salt int) string {
+	raw := base + "|" + strconv.Itoa(salt) + "|" +
+		strings.ToLower(record.Job.URL) + "|" +
+		strings.ToLower(record.Job.Title) + "|" +
+		strings.ToLower(record.Job.Company) + "|" +
+		record.PublishedDate
+	sum := sha256.Sum256([]byte(raw))
+	return base + "-" + hex.EncodeToString(sum[:4])
+}
+
 type epContext struct {
 	TermsKey    string
 	RegionValue string
@@ -798,15 +838,11 @@ func (s *EmpleosPublicosScraper) searchCandidates(
 				if record.PublishedDate == "" || record.PublishedDate >= cutoffDate {
 					recentOnPage++
 				}
-				if _, seen := seenForKeyword[record.Job.ID]; !seen {
-					seenForKeyword[record.Job.ID] = struct{}{}
+				id := candidates.add(record)
+				if _, seen := seenForKeyword[id]; !seen {
+					seenForKeyword[id] = struct{}{}
 					newForKeyword++
 				}
-				if _, exists := candidates.Records[record.Job.ID]; exists {
-					continue
-				}
-				candidates.Records[record.Job.ID] = record
-				candidates.Order = append(candidates.Order, record.Job.ID)
 			}
 
 			if len(parsed.Data) < epPageSize || newForKeyword == 0 || recentOnPage == 0 {
@@ -961,18 +997,34 @@ func epExtractID(parsed *url.URL, concurso, title, company, publishedDate string
 		return "adp-" + concurso
 	}
 	trimmedPath := strings.TrimRight(parsed.Path, "/")
-	isSpecificURL := trimmedPath != "" || strings.TrimSpace(parsed.RawQuery) != ""
 	var raw string
-	if isSpecificURL {
+	if epURLIdentifiesNotice(parsed) {
 		// Keep ID stable across minor title edits when the URL identifies a specific vacancy.
 		raw = strings.ToLower(parsed.Host) + trimmedPath + "?" + parsed.RawQuery
 	} else {
-		// Disambiguate distinct DIFUSION notices sharing a generic landing URL.
-		raw = strings.ToLower(parsed.Host) + "/" +
+		// A shared listing path (for example /concursos) does not identify
+		// distinct notices by itself, so mix in notice-specific fields.
+		raw = strings.ToLower(parsed.Host) + trimmedPath + "/" +
 			"|" + strings.ToLower(title) + "|" + strings.ToLower(company) + "|" + publishedDate
 	}
 	sum := sha256.Sum256([]byte(raw))
 	return "ext-" + hex.EncodeToString(sum[:8])
+}
+
+// epURLIdentifiesNotice reports whether the URL carries an identifier for a
+// single notice instead of pointing at a shared listing.
+func epURLIdentifiesNotice(parsed *url.URL) bool {
+	if strings.TrimSpace(parsed.Query().Get("i")) != "" {
+		return true
+	}
+	for _, segment := range strings.Split(parsed.Path, "/") {
+		for index := 0; index < len(segment); index++ {
+			if segment[index] >= '0' && segment[index] <= '9' {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func epTidyInstitution(raw string) string {
