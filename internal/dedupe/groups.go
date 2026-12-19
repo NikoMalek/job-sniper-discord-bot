@@ -1,6 +1,7 @@
 package dedupe
 
 import (
+	"net/url"
 	"strings"
 
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/job"
@@ -109,26 +110,47 @@ func isWordByte(value byte) bool {
 }
 
 type fingerprint struct {
+	id                string
+	source            string
 	companyKey        string
 	titleKey          string
 	titleTokens       stringSet
 	descriptionTokens stringSet
 	urlKey            string
+	urlSpecific       bool
+}
+
+func isSpecificJobURL(rawURL string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	path := strings.TrimRight(parsed.EscapedPath(), "/")
+	return path != "" || strings.TrimSpace(parsed.RawQuery) != ""
 }
 
 func newFingerprint(item job.Job) fingerprint {
 	return fingerprint{
+		id:                strings.TrimSpace(item.ID),
+		source:            strings.TrimSpace(item.Source),
 		companyKey:        companyKey(item.Company),
 		titleKey:          titleKey(item.Title),
 		titleTokens:       stringSetFromSlice(tokens(item.Title, TitleNoise)),
 		descriptionTokens: descriptionTokens(item.Description),
 		urlKey:            urlKey(item.URL),
+		urlSpecific:       isSpecificJobURL(item.URL),
 	}
 }
 
 func isDuplicate(left, right fingerprint) bool {
-	if left.urlKey != "" && left.urlKey == right.urlKey {
-		return true
+	if left.urlKey != "" && left.urlKey == right.urlKey && left.urlSpecific && right.urlSpecific {
+		sameSourceDistinctIDs := left.source != "" &&
+			strings.EqualFold(left.source, right.source) &&
+			left.id != "" && right.id != "" &&
+			left.id != right.id
+		if !sameSourceDistinctIDs {
+			return true
+		}
 	}
 	if !companiesMatch(left.companyKey, right.companyKey) {
 		return false

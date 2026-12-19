@@ -113,9 +113,12 @@ func TestRegistryAndPortalNames(t *testing.T) {
 	if got := DefaultRegistry().Get(LaborumSlug); got == nil || got.Source() != LaborumSource {
 		t.Fatalf("default registry must contain the Laborum singleton: %v", got)
 	}
-	if got := PortalNames([]string{GetOnBoardSlug, ChileTrabajosSlug, TrabajandoSlug, FreehireSlug, BNESlug, LaborumSlug}); len(got) != 6 ||
+	if got := DefaultRegistry().Get(EmpleosPublicosSlug); got == nil || got.Source() != EmpleosPublicosSource {
+		t.Fatalf("default registry must contain the Empleos Públicos singleton: %v", got)
+	}
+	if got := PortalNames([]string{GetOnBoardSlug, ChileTrabajosSlug, TrabajandoSlug, FreehireSlug, BNESlug, LaborumSlug, EmpleosPublicosSlug}); len(got) != 7 ||
 		got[0] != GetOnBoardSource || got[1] != ChileTrabajosSource ||
-		got[2] != TrabajandoSource || got[3] != FreehireSource || got[4] != BNESource || got[5] != LaborumSource {
+		got[2] != TrabajandoSource || got[3] != FreehireSource || got[4] != BNESource || got[5] != LaborumSource || got[6] != EmpleosPublicosSource {
 		t.Fatalf("unexpected portal names: %v", got)
 	}
 }
