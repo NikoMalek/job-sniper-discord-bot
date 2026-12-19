@@ -283,18 +283,18 @@ Filtro: <strong>LinkedIn</strong>
         <article class="panel">
           <div class="exp-tab-label" style="margin-bottom:0.4rem"><Cmd c="/alert-role" style="background:transparent;border-color:rgba(240,178,50,0.5);color:#fff4d1" /></div>
           <h3>Avisos adicionales por rol</h3>
-          <p>Cuando una vacante coincide con las palabras clave de un rol, el bot envía un mensaje extra mencionándolo. El aviso normal sigue llegando como siempre; el rol es el identificador de la regla, sin nombre ni etiqueta adicional.</p>
+          <p>Cuando una vacante coincide con las palabras clave de varios roles, el bot menciona a todos en un solo mensaje por canal destino, con texto adicional. El aviso normal sigue llegando como siempre; el rol es el identificador de la regla, sin nombre ni etiqueta adicional.</p>
           <ul class="plain-list">
             <li><Cmd c="/alert-role add rol:@junior keywords:junior, jr, trainee" /> — crea la regla o <strong>suma</strong> palabras clave: un segundo <Cmd c="/alert-role add rol:@junior keywords:graduate" /> deja las cuatro palabras activas.</li>
             <li><Cmd c="/alert-role add rol:@GoDevs keywords:go, golang, backend go" /> — ejemplo por tecnología/cargo.</li>
-            <li><Cmd c="/alert-role remove rol:@junior keywords:trainee" /> quita solo esas palabras; <Cmd c="/alert-role clear rol:@junior" /> elimina la regla completa.</li>
+            <li><Cmd c="/alert-role remove rol:@junior keywords:trainee" /> quita solo esas palabras (el autocompletado sugiere las keywords guardadas del rol); <Cmd c="/alert-role clear rol:@junior" /> elimina la regla completa.</li>
             <li><Cmd c="/alert-role list" /> muestra cada rol, sus palabras y el canal destino; <Cmd c="/alert-role channel canal:#avisos-roles" /> define un canal propio y <Cmd c="/alert-role channel" /> vuelve al canal normal. Sin canal propio, el listado indica en cuál se enviarán los avisos.</li>
             <li>Límites: <strong>10 roles por servidor</strong> y <strong>10 palabras clave por rol</strong>. Si el rol deja de existir, la regla se marca como no disponible y deja de enviar avisos.</li>
           </ul>
           <div class="mock-card" style="margin-top:0.9rem; max-width: 900px;">
             <div class="mock-bar">Ejemplo — aviso adicional en #avisos-roles</div>
             <div class="embed purple">
-              <div class="desc"><span class="mention">@junior</span> · Nueva vacante para ti: <span class="link">Junior Backend Developer</span></div>
+              <div class="desc"><span class="mention">@junior</span> <span class="mention">@GoDevs</span> · Aviso para estos roles: puede interesarles esta vacante. <span class="link">Junior Backend Developer</span></div>
               <div class="d-fields">
                 <div>
                   <div class="d-label">Empresa</div>

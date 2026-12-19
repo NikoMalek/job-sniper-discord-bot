@@ -191,7 +191,8 @@ Comandos:
   `backend, frontend, python`. `/remove-keyword` acepta el mismo formato.
 - `/add-blacklist-company` y `/remove-blacklist-company`: ignora o reactiva
   empresas específicas, aceptando coincidencias parciales sin distinguir
-  mayúsculas.
+  mayúsculas. `/remove-blacklist-company` sugiere las empresas guardadas en el
+  servidor.
 - `/add-blacklist-keyword` y `/remove-blacklist-keyword`: excluye o vuelve a
   permitir vacantes cuyo título contenga ciertas palabras clave (por ejemplo
   `practicante, docente`), normalizando mayúsculas y acentos. Acepta varias
@@ -207,10 +208,10 @@ Comandos:
 - `/add-portal` y `/remove-portal`: activa o desactiva portales de empleo
   (`linkedin`, `chiletrabajos`, `computrabajo`, `getonbrd`, `firstjob`,
   `trabajandocom`, `freehire`, `bne`, `laborum`).
-  Cada servidor debe conservar al menos uno activo. `/add-portal` ofrece todos
-  los portales disponibles y rechaza uno incompatible con las ubicaciones
-  actuales, explicando cómo corregirlo. `/remove-portal` solo ofrece los
-  portales configurados en el servidor, tanto activos (✅) como pausados (⏸️).
+  Cada servidor debe conservar al menos uno activo. `/add-portal` sugiere solo
+  los portales que aún no están activos y rechaza uno incompatible con las
+  ubicaciones actuales, explicando cómo corregirlo. `/remove-portal` solo ofrece
+  los portales configurados en el servidor, tanto activos (✅) como pausados (⏸️).
 - `/list-portals`: muestra cada portal como `activo (✅)` o `pausado(⏸️)`, con la
   búsqueda resultante y su cobertura.
 - `/list-locations`: muestra las ubicaciones actuales, cómo se traducen en
@@ -266,11 +267,12 @@ función y desaparecen al desactivarla:
     omite `canal`, vuelve a usar el canal normal de avisos.
 
   El límite es de **10 roles por servidor** y **10 palabras clave por rol**. El
-  aviso normal sigue llegando como siempre: cada rol que haga match genera un
-  mensaje adicional con una mención real al rol. Si el rol configurado deja de
-  existir, la regla se marca automáticamente como no disponible y deja de
-  enviar avisos hasta que se corrija. Ejemplos: `@junior` con
-  `junior, jr, trainee` (por nivel) y `@GoDevs` con `go, golang, backend go`
+  aviso normal sigue llegando como siempre: si varios roles coinciden, se
+  mencionan todos en un solo mensaje por canal destino, con texto adicional y
+  menciones reales. No se repite el mismo aviso en otro canal. Si el rol
+  configurado deja de existir, la regla se marca automáticamente como no
+  disponible y deja de enviar avisos hasta que se corrija. Ejemplos: `@junior`
+  con `junior, jr, trainee` (por nivel) y `@GoDevs` con `go, golang, backend go`
   (por tecnología/cargo).
 
 Con la Zona Experimental activada, el título de la tarjeta no es un enlace y la

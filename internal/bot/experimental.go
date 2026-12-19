@@ -232,7 +232,7 @@ func ExperimentalGuildCommandDefinitions() []*discordgo.ApplicationCommand {
 			),
 			subCommand("remove", "Quita palabras clave de un rol.",
 				roleOption("rol", "Rol del que quieres quitar palabras clave."),
-				stringOption("keywords", "Palabras clave separadas por comas.", true),
+				autocompleteOption("keywords", "Palabras clave separadas por comas."),
 			),
 			subCommand("clear", "Elimina la regla completa de un rol.",
 				roleOption("rol", "Rol cuya regla quieres eliminar."),
@@ -309,6 +309,8 @@ func (e *Experimental) Autocomplete(
 			}
 		}
 		return choices
+	case "alert-role":
+		return e.alertRoleAutocomplete(ctx, interaction, data, current)
 	case "debug":
 		guildID := parseSnowflake(interaction.GuildID)
 		config, err := e.store.GetGuildConfig(ctx, guildID)
@@ -330,6 +332,48 @@ func (e *Experimental) Autocomplete(
 	default:
 		return []Choice{}
 	}
+}
+
+func (e *Experimental) alertRoleAutocomplete(
+	ctx context.Context,
+	interaction *discordgo.Interaction,
+	data discordgo.ApplicationCommandInteractionData,
+	current string,
+) []Choice {
+	remove := topLevelOption(data, "remove")
+	if remove == nil {
+		return []Choice{}
+	}
+	roleID := parseSnowflake(optionStringValue(remove.GetOption("rol")))
+	if roleID == 0 {
+		return []Choice{}
+	}
+	alerts, err := e.store.GetRoleAlerts(ctx, parseSnowflake(interaction.GuildID))
+	if err != nil {
+		slog.Warn("Could not read role alerts for autocomplete", "error", err)
+		return []Choice{}
+	}
+	var keywords []string
+	for _, alert := range alerts {
+		if alert.RoleID == roleID {
+			keywords = alert.Keywords
+			break
+		}
+	}
+	needle := strings.ToLower(strings.TrimSpace(current))
+	if comma := strings.LastIndex(needle, ","); comma >= 0 {
+		needle = strings.TrimSpace(needle[comma+1:])
+	}
+	choices := make([]Choice, 0, len(keywords))
+	for _, keyword := range keywords {
+		if strings.Contains(strings.ToLower(keyword), needle) {
+			choices = append(choices, Choice{Name: keyword, Value: keyword})
+		}
+		if len(choices) == 25 {
+			break
+		}
+	}
+	return choices
 }
 
 // ErrorResult maps an experimental command error to its localized user text.

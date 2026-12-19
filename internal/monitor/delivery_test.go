@@ -236,17 +236,21 @@ func TestDeliverSendsRoleAlertsInAdditionToNormal(t *testing.T) {
 		t.Fatalf("deliver() error = %v", err)
 	}
 
-	wantRoles := []int64{0, 100, 200}
+	wantRoles := []int64{100, 200}
 	if roles := deps.sender.roleSnapshot(); !reflect.DeepEqual(roles, wantRoles) {
 		t.Fatalf("sender roles = %v, want %v", roles, wantRoles)
 	}
 	channels, groups := deps.sender.snapshot()
-	wantChannels := []string{"10", "10", "10"}
+	wantChannels := []string{"10", "10"}
 	if !reflect.DeepEqual(channels, wantChannels) {
 		t.Fatalf("sender channels = %v, want %v", channels, wantChannels)
 	}
-	if len(groups) != len(wantRoles) {
-		t.Fatalf("sender groups = %d, want %d", len(groups), len(wantRoles))
+	if len(groups) != 2 {
+		t.Fatalf("sender groups = %d, want 2", len(groups))
+	}
+	wantRoleGroups := [][]int64{nil, {100, 200}}
+	if got := deps.sender.roleGroups(); !reflect.DeepEqual(got, wantRoleGroups) {
+		t.Fatalf("sender role groups = %#v, want %#v", got, wantRoleGroups)
 	}
 	if !strings.Contains(deps.logs.String(), "role_alerts_sent=2") {
 		t.Fatalf("logs do not contain role alert count:\n%s", deps.logs.String())
@@ -287,8 +291,8 @@ func TestDeliverSkipsRoleAlertsWhenExperimentalIsDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("deliver() error = %v", err)
 	}
-	if roles := deps.sender.roleSnapshot(); !reflect.DeepEqual(roles, []int64{0}) {
-		t.Fatalf("sender roles = %v, want only the normal message", roles)
+	if roles := deps.sender.roleSnapshot(); len(roles) != 0 {
+		t.Fatalf("sender roles = %v, want no role alert", roles)
 	}
 }
 
@@ -309,7 +313,7 @@ func TestDeliverDeactivatesMissingRole(t *testing.T) {
 	if err != nil {
 		t.Fatalf("deliver() error = %v", err)
 	}
-	wantRoles := []int64{0, 100}
+	wantRoles := []int64{100}
 	if roles := deps.sender.roleSnapshot(); !reflect.DeepEqual(roles, wantRoles) {
 		t.Fatalf("sender roles = %v, want %v", roles, wantRoles)
 	}
@@ -441,5 +445,20 @@ func TestFlushLoopCoalescesResults(t *testing.T) {
 	}
 	if pauses != 2 {
 		t.Fatalf("send pauses = %d, want 2; durations = %v", pauses, durations)
+	}
+}
+
+func TestGroupRoleTargetsByChannel(t *testing.T) {
+	targets := []roleDelivery{
+		{roleID: 100, channelID: "10"},
+		{roleID: 200, channelID: "20"},
+		{roleID: 300, channelID: "10"},
+	}
+	want := []roleDeliveryGroup{
+		{channelID: "10", roleIDs: []int64{100, 300}},
+		{channelID: "20", roleIDs: []int64{200}},
+	}
+	if got := groupRoleTargets(targets); !reflect.DeepEqual(got, want) {
+		t.Fatalf("groupRoleTargets() = %#v, want %#v", got, want)
 	}
 }

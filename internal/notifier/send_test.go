@@ -142,7 +142,7 @@ func TestSendRoleJobPingsConfiguredRole(t *testing.T) {
 	})
 
 	ok, err := sender.SendRoleJobsForGuild(
-		ctx, 10, 100, "channel-roles", []job.Job{notifierTestJob()},
+		ctx, 10, []int64{100}, "channel-roles", []job.Job{notifierTestJob()},
 	)
 	if err != nil {
 		t.Fatalf("SendRoleJobsForGuild() error = %v", err)
@@ -158,8 +158,8 @@ func TestSendRoleJobPingsConfiguredRole(t *testing.T) {
 		t.Errorf("channel ID = %q", send.channelID)
 	}
 	message := send.message
-	if message.Content != "<@&100>" {
-		t.Errorf("content = %q, want role mention", message.Content)
+	if want := "Aviso para <@&100>: puede interesarles esta vacante. https://klipy.com/gifs/be-doo-be-doo-minion-1"; message.Content != want {
+		t.Errorf("content = %q, want %q", message.Content, want)
 	}
 	if message.AllowedMentions == nil {
 		t.Fatal("allowed mentions were not set")
@@ -172,6 +172,33 @@ func TestSendRoleJobPingsConfiguredRole(t *testing.T) {
 	}
 	if len(message.Embeds) != 1 {
 		t.Fatalf("message has %d embeds, want 1", len(message.Embeds))
+	}
+}
+
+func TestSendRoleJobsMentionsAllConfiguredRoles(t *testing.T) {
+	ctx := context.Background()
+	messages := &stubMessageSender{}
+	sender := NewSender(SenderOptions{
+		Messages: messages,
+		Now:      func() time.Time { return notifierTestNow() },
+	})
+
+	ok, err := sender.SendRoleJobsForGuild(
+		ctx, 10, []int64{200, 100, 200}, "channel-roles", []job.Job{notifierTestJob()},
+	)
+	if err != nil || !ok {
+		t.Fatalf("SendRoleJobsForGuild() = %v, %v, want true, nil", ok, err)
+	}
+	if len(messages.sends) != 1 {
+		t.Fatalf("sent %d messages, want 1", len(messages.sends))
+	}
+	message := messages.sends[0].message
+	if want := "Aviso para <@&200> <@&100>: puede interesarles esta vacante."; message.Content != want {
+		t.Errorf("content = %q, want %q", message.Content, want)
+	}
+	if message.AllowedMentions == nil || len(message.AllowedMentions.Roles) != 2 ||
+		message.AllowedMentions.Roles[0] != "200" || message.AllowedMentions.Roles[1] != "100" {
+		t.Fatalf("allowed roles = %#v, want [200 100]", message.AllowedMentions)
 	}
 }
 

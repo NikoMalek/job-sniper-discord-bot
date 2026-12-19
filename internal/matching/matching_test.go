@@ -226,3 +226,56 @@ func TestNewHonorsCanceledContext(t *testing.T) {
 		t.Fatal("New(canceled) error = nil, want an error")
 	}
 }
+
+func TestMatchesKeywordRequiresWholePhrase(t *testing.T) {
+	matcher := newTestMatcher(t)
+	for _, test := range []struct {
+		name    string
+		job     job.Job
+		keyword string
+		want    bool
+	}{
+		{
+			name:    "senior does not match semi senior in title",
+			job:     makeJob("Ingenieros/as de Desarrollo Digital - Data IA Semi Senior", ""),
+			keyword: "senior",
+			want:    false,
+		},
+		{
+			name:    "senior matches senior title",
+			job:     makeJob("Desarrollador Senior Backend", ""),
+			keyword: "senior",
+			want:    true,
+		},
+		{
+			name:    "phrase requires all words present",
+			job:     makeJob("Desarrollador Backend", "Buscamos desarrollador con experiencia"),
+			keyword: "desarrollador senior",
+			want:    false,
+		},
+		{
+			name:    "phrase matches when full phrase is in title",
+			job:     makeJob("Desarrollador Senior Backend", ""),
+			keyword: "desarrollador senior",
+			want:    true,
+		},
+		{
+			name:    "phrase does not match scattered words in title and description",
+			job:     makeJob("Desarrollador Backend", "Rol senior para equipo de plataforma"),
+			keyword: "desarrollador senior",
+			want:    false,
+		},
+		{
+			name:    "semi senior in description does not satisfy senior",
+			job:     makeJob("Ingeniero de Datos", "Perfil semi senior"),
+			keyword: "senior",
+			want:    false,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := matcher.MatchesKeyword(test.job, test.keyword); got != test.want {
+				t.Fatalf("MatchesKeyword() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}

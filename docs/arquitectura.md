@@ -27,7 +27,7 @@ el uso como usuario está en [README.md](../README.md).
 3. `FetchJobs(ctx, keywords, location, maxAgeHours, knownJobIDs)` en el scraper registra en `scrapers.go` el contrato común. Devuelve `[]job.Job` normalizados.
 4. Filtrado local (`internal/matching/`): coincidencia de keywords priorizando el título (con alias de `keyword_aliases.json`) y la descripción como respaldo; exclusión por empresa y por keyword en el título (normaliza mayúsculas y acentos); filtro por idioma configurado (detección con `lingua-go` en `internal/matching/language.go`).
 5. Deduplicación dentro del ciclo (`internal/dedupe/`): si la misma vacante aparece en varios portales en el mismo ciclo se envía un solo mensaje con un enlace por portal; en ciclos posteriores se vuelve a enviar.
-6. Entrega (`internal/monitor/delivery.go` + `internal/notifier/`): construye los embeds, respeta el formato de la zona experimental si está activa (título sin enlace, botón **Ver oferta** con modal) y marca cada aviso como notificado (`notified_jobs`) para no repetirlo. El historial se purga a las 25 h. Con la zona activa, además, se consultan las reglas de `/alert-role`: cada rol activo cuyas keywords coincidan recibe un mensaje adicional con mención real (`allowed_mentions`) en su canal dedicado o, si no lo tiene, en el canal normal. Un rol que ya no existe se desactiva automáticamente. El aviso normal se envía siempre primero y, si falla, se revierte el marcado para no perder la vacante.
+6. Entrega (`internal/monitor/delivery.go` + `internal/notifier/`): construye los embeds, respeta el formato de la zona experimental si está activa (título sin enlace, botón **Ver oferta** con modal) y marca cada aviso como notificado (`notified_jobs`) para no repetirlo. El historial se purga a las 25 h. Con la zona activa, además, se consultan las reglas de `/alert-role`: los roles activos cuyas keywords coincidan se agrupan por canal destino y reciben un solo mensaje con texto adicional y menciones reales (`allowed_mentions`), sin repetir el aviso en otro canal. Un rol que ya no existe se desactiva automáticamente. El aviso normal se envía siempre primero y, si falla, se revierte el marcado para no perder la vacante.
 
 Notas por portal que afectan al flujo:
 
@@ -89,8 +89,10 @@ notifica al bot y el registro queda `sin responder`. Implementación:
 identifica por el `role_id`; el canal es opcional y por defecto apunta al canal
 normal del servidor. Los avisos se entregan en `internal/monitor/delivery.go`
 además del aviso estándar: se evalúan las keywords de cada rol activo sobre el
-mismo grupo filtrado, se resuelve el canal destino y se envía un mensaje por rol
-con `Content` igual a `<@&role_id>` y `AllowedMentions.Roles` restringido a ese
-ID. Los límites (10 roles y 10 keywords por rol) viven en
+mismo grupo filtrado, se agrupan los roles por canal destino y se envía un solo
+mensaje por canal con texto adicional y todas las menciones (`<@&role_id>`) en
+`Content`; `AllowedMentions.Roles` queda restringido a esos IDs. El autocompletado
+de `remove` ofrece las keywords ya registradas para el rol elegido. Los límites
+(10 roles y 10 keywords por rol) viven en
 `internal/store/role_alerts.go`. Implementación: `internal/store/role_alerts.go`,
 `internal/bot/roles.go` y `internal/notifier/send.go`.

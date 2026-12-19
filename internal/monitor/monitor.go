@@ -94,7 +94,7 @@ type RoleResolver interface {
 type JobSender interface {
 	SendJobsForGuild(ctx context.Context, guildID int64, channelID string, jobs []job.Job) (bool, error)
 	SendRoleJobsForGuild(
-		ctx context.Context, guildID, roleID int64, channelID string, jobs []job.Job,
+		ctx context.Context, guildID int64, roleIDs []int64, channelID string, jobs []job.Job,
 	) (bool, error)
 }
 

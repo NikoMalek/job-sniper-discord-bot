@@ -227,6 +227,20 @@ func TestExperimentalCommandDefinitions(t *testing.T) {
 	if len(guildCommands[2].Options) != 1 || !guildCommands[2].Options[0].Autocomplete {
 		t.Fatalf("debug options = %#v", guildCommands[2].Options)
 	}
+	var removeKeywords *discordgo.ApplicationCommandOption
+	for _, option := range guildCommands[3].Options {
+		if option.Name != "remove" {
+			continue
+		}
+		for _, nested := range option.Options {
+			if nested.Name == "keywords" {
+				removeKeywords = nested
+			}
+		}
+	}
+	if removeKeywords == nil || !removeKeywords.Autocomplete {
+		t.Fatalf("alert-role remove keywords option = %#v", removeKeywords)
+	}
 }
 
 func TestExperimentalStatusAndToggle(t *testing.T) {
@@ -354,6 +368,54 @@ func TestExperimentalAutocomplete(t *testing.T) {
 	want = []Choice{{Name: "LinkedIn", Value: "LinkedIn"}}
 	if got := exp.Autocomplete(ctx, debug); !reflect.DeepEqual(got, want) {
 		t.Fatalf("debug autocomplete = %#v, want %#v", got, want)
+	}
+}
+
+func TestAlertRoleRemoveAutocomplete(t *testing.T) {
+	exp, st, _, _ := newTestExperimental(t)
+	ctx := context.Background()
+	st.experimentalStore().roleAlerts = map[int64][]store.RoleAlert{
+		10: {
+			{
+				RoleID:   100,
+				Active:   true,
+				Keywords: []string{"junior", "jr", "trainee", "golang"},
+			},
+		},
+	}
+	interaction := expCommandInteraction(10, 7, "alert-role")
+	expSetCommandOptions(interaction, []*discordgo.ApplicationCommandInteractionDataOption{
+		{
+			Name: "remove",
+			Options: []*discordgo.ApplicationCommandInteractionDataOption{
+				{Name: "rol", Value: "100"},
+				{Name: "keywords", Value: "jun, jr", Focused: true},
+			},
+		},
+	})
+
+	got := exp.Autocomplete(ctx, interaction)
+	want := []Choice{{Name: "jr", Value: "jr"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("autocomplete = %#v, want %#v", got, want)
+	}
+}
+
+func TestFocusedOptionFindsNestedSubcommandOption(t *testing.T) {
+	data := discordgo.ApplicationCommandInteractionData{
+		Options: []*discordgo.ApplicationCommandInteractionDataOption{
+			{
+				Name: "remove",
+				Options: []*discordgo.ApplicationCommandInteractionDataOption{
+					{Name: "rol", Value: "100"},
+					{Name: "keywords", Value: "jun", Focused: true},
+				},
+			},
+		},
+	}
+	name, value := focusedOption(data)
+	if name != "keywords" || value != "jun" {
+		t.Fatalf("focusedOption = %q, %q, want keywords, jun", name, value)
 	}
 }
 

@@ -259,25 +259,25 @@ func (m *Monitor) deliver(
 			}
 		}
 
-		for _, target := range roleTargets {
+		for _, target := range groupRoleTargets(roleTargets) {
 			sent, err := m.sender.SendRoleJobsForGuild(
-				ctx, config.GuildID, target.roleID, target.channelID, fresh,
+				ctx, config.GuildID, target.roleIDs, target.channelID, fresh,
 			)
 			if err != nil {
 				return fmt.Errorf("send role alert: %w", err)
 			}
 			if !sent {
-				counters.roleAlertsFailed++
+				counters.roleAlertsFailed += len(target.roleIDs)
 				m.log.Warn(fmt.Sprintf(
-					"Could not send role alert for role %d in guild %d",
-					target.roleID, config.GuildID,
+					"Could not send role alert for roles %s in guild %d",
+					formatRoleIDs(target.roleIDs), config.GuildID,
 				))
 				continue
 			}
-			counters.roleAlertsSent++
+			counters.roleAlertsSent += len(target.roleIDs)
 			m.log.Info(fmt.Sprintf(
-				"Sent role alert for role %d to guild %d at %s",
-				target.roleID, config.GuildID, target.channelID,
+				"Sent role alert for roles %s to guild %d at %s",
+				formatRoleIDs(target.roleIDs), config.GuildID, target.channelID,
 			))
 			if err := m.sleeper.Sleep(ctx, m.sendPause); err != nil {
 				return fmt.Errorf("pause after role alert: %w", err)
@@ -304,6 +304,40 @@ func (m *Monitor) deliver(
 type roleDelivery struct {
 	roleID    int64
 	channelID string
+}
+
+type roleDeliveryGroup struct {
+	channelID string
+	roleIDs   []int64
+}
+
+func groupRoleTargets(targets []roleDelivery) []roleDeliveryGroup {
+	if len(targets) == 0 {
+		return nil
+	}
+	groups := make([]roleDeliveryGroup, 0, len(targets))
+	indexByChannel := make(map[string]int, len(targets))
+	for _, target := range targets {
+		index, ok := indexByChannel[target.channelID]
+		if !ok {
+			indexByChannel[target.channelID] = len(groups)
+			groups = append(groups, roleDeliveryGroup{
+				channelID: target.channelID,
+				roleIDs:   []int64{target.roleID},
+			})
+			continue
+		}
+		groups[index].roleIDs = append(groups[index].roleIDs, target.roleID)
+	}
+	return groups
+}
+
+func formatRoleIDs(roleIDs []int64) string {
+	parts := make([]string, 0, len(roleIDs))
+	for _, roleID := range roleIDs {
+		parts = append(parts, strconv.FormatInt(roleID, 10))
+	}
+	return strings.Join(parts, ",")
 }
 
 func (m *Monitor) roleAlertContext(

@@ -447,7 +447,8 @@ type fakeJobSender struct {
 
 	mu          sync.Mutex
 	guildIDs    []int64
-	roleIDs     []int64
+	roleIDs     [][]int64
+	roleIDsFlat []int64
 	channels    []string
 	groups      [][]job.Job
 	inFlight    int
@@ -457,24 +458,25 @@ type fakeJobSender struct {
 func (s *fakeJobSender) SendJobsForGuild(
 	ctx context.Context, guildID int64, channelID string, jobs []job.Job,
 ) (bool, error) {
-	return s.record(ctx, guildID, 0, channelID, jobs)
+	return s.record(ctx, guildID, nil, channelID, jobs)
 }
 
 func (s *fakeJobSender) SendRoleJobsForGuild(
-	ctx context.Context, guildID, roleID int64, channelID string, jobs []job.Job,
+	ctx context.Context, guildID int64, roleIDs []int64, channelID string, jobs []job.Job,
 ) (bool, error) {
-	return s.record(ctx, guildID, roleID, channelID, jobs)
+	return s.record(ctx, guildID, roleIDs, channelID, jobs)
 }
 
 func (s *fakeJobSender) record(
-	ctx context.Context, guildID, roleID int64, channelID string, jobs []job.Job,
+	ctx context.Context, guildID int64, roleIDs []int64, channelID string, jobs []job.Job,
 ) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
 	s.mu.Lock()
 	s.guildIDs = append(s.guildIDs, guildID)
-	s.roleIDs = append(s.roleIDs, roleID)
+	s.roleIDs = append(s.roleIDs, append([]int64(nil), roleIDs...))
+	s.roleIDsFlat = append(s.roleIDsFlat, roleIDs...)
 	s.channels = append(s.channels, channelID)
 	s.groups = append(s.groups, append([]job.Job(nil), jobs...))
 	s.inFlight++
@@ -513,7 +515,13 @@ func (s *fakeJobSender) snapshot() ([]string, [][]job.Job) {
 func (s *fakeJobSender) roleSnapshot() []int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]int64(nil), s.roleIDs...)
+	return append([]int64(nil), s.roleIDsFlat...)
+}
+
+func (s *fakeJobSender) roleGroups() [][]int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([][]int64(nil), s.roleIDs...)
 }
 
 func (s *fakeJobSender) maxConcurrent() int {

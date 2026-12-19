@@ -106,6 +106,10 @@ func hasWordAfter(value string, index int) bool {
 func ContainsTerm(text, term string) bool {
 	normalizedText := Normalize(text)
 	normalizedTerm := Normalize(term)
+	return containsNormalizedTerm(normalizedText, normalizedTerm)
+}
+
+func containsNormalizedTerm(normalizedText, normalizedTerm string) bool {
 	if normalizedTerm == "" {
 		return false
 	}
@@ -117,11 +121,22 @@ func ContainsTerm(text, term string) bool {
 		start := offset + index
 		end := start + len(normalizedTerm)
 		if !hasWordBefore(normalizedText, start) && !hasWordAfter(normalizedText, end) {
-			return true
+			if !isBlockedSeniorMatch(normalizedText, normalizedTerm, start) {
+				return true
+			}
 		}
 		offset = start + 1
 	}
 	return false
+}
+
+func isBlockedSeniorMatch(normalizedText, normalizedTerm string, start int) bool {
+	if normalizedTerm != "senior" {
+		return false
+	}
+	prefix := normalizedText[:start]
+	prefix = strings.TrimRight(prefix, "- ")
+	return strings.HasSuffix(prefix, "semi")
 }
 
 // KeywordVariants returns the normalized keyword followed by its catalog aliases.
@@ -140,19 +155,29 @@ func (m *Matcher) MatchesKeyword(j job.Job, keyword string) bool {
 	if len(variants) == 0 {
 		return false
 	}
+	normalizedTitle := Normalize(j.Title)
+	normalizedDescription := Normalize(j.Description)
+
 	for _, variant := range variants {
-		if ContainsTerm(j.Title, variant) {
+		if containsNormalizedTerm(normalizedTitle, variant) {
 			return true
 		}
 	}
 
 	titleWords := make(map[string]struct{})
-	for _, word := range strings.Fields(Normalize(j.Title)) {
+	for _, word := range strings.Fields(normalizedTitle) {
 		titleWords[word] = struct{}{}
 	}
-	for _, variant := range variants {
+	for index, variant := range variants {
 		words := strings.Fields(variant)
 		if len(words) > 1 {
+			// Alias variants retain the historical partial-overlap rule so an
+			// English title still matches a Spanish keyword ("software engineer"
+			// for "ingeniero de software"). The requested phrase itself must
+			// appear as a whole, with no partial matches.
+			if index == 0 {
+				continue
+			}
 			overlap := 0
 			for _, word := range words {
 				if _, ok := titleWords[word]; ok {
@@ -164,7 +189,7 @@ func (m *Matcher) MatchesKeyword(j job.Job, keyword string) bool {
 			}
 			continue
 		}
-		if ContainsTerm(j.Description, variant) {
+		if containsNormalizedTerm(normalizedDescription, variant) {
 			return true
 		}
 	}
