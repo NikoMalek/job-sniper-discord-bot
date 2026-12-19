@@ -158,7 +158,7 @@ func TestSendRoleJobPingsConfiguredRole(t *testing.T) {
 		t.Errorf("channel ID = %q", send.channelID)
 	}
 	message := send.message
-	if want := "Aviso para <@&100>: puede interesarles esta vacante. https://klipy.com/gifs/be-doo-be-doo-minion-1"; message.Content != want {
+	if want := "Aviso para <@&100>: puede interesarles esta vacante."; message.Content != want {
 		t.Errorf("content = %q, want %q", message.Content, want)
 	}
 	if message.AllowedMentions == nil {

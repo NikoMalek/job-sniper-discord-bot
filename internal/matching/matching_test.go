@@ -279,3 +279,105 @@ func TestMatchesKeywordRequiresWholePhrase(t *testing.T) {
 		})
 	}
 }
+
+func TestMatchesKeywordIgnoresNegatedDescription(t *testing.T) {
+	matcher := newTestMatcher(t)
+	for _, test := range []struct {
+		name        string
+		description string
+		keyword     string
+		want        bool
+	}{
+		{
+			name:        "spanish negated expert",
+			description: "No buscamos necesariamente un experto, sino una persona curiosa.",
+			keyword:     "experto",
+			want:        false,
+		},
+		{
+			name:        "spanish negated expert with slash",
+			description: "No buscamos necesariamente un/a experto/a, sino una persona curiosa.",
+			keyword:     "experto",
+			want:        false,
+		},
+		{
+			name:        "negated junior does not hide positive expert",
+			description: "No es un puesto junior, buscamos un experto.",
+			keyword:     "experto",
+			want:        true,
+		},
+		{
+			name:        "negated junior after no es",
+			description: "No es un puesto junior, buscamos un experto.",
+			keyword:     "junior",
+			want:        false,
+		},
+		{
+			name:        "reset after negated senior",
+			description: "No buscamos un senior, buscamos un experto.",
+			keyword:     "experto",
+			want:        true,
+		},
+		{
+			name:        "negative requirement then positive expert",
+			description: "No requiere experiencia, buscamos experto en Power BI.",
+			keyword:     "experto",
+			want:        true,
+		},
+		{
+			name:        "positive expert",
+			description: "Buscamos experto en Power BI para el equipo de datos.",
+			keyword:     "experto",
+			want:        true,
+		},
+		{
+			name:        "without experience blocks senior",
+			description: "Sin experiencia en senior.",
+			keyword:     "senior",
+			want:        false,
+		},
+		{
+			name:        "english negated senior",
+			description: "We are not looking for a senior.",
+			keyword:     "senior",
+			want:        false,
+		},
+		{
+			name:        "english reset after negation",
+			description: "We are not looking for a senior, but an expert.",
+			keyword:     "expert",
+			want:        true,
+		},
+		{
+			name:        "portuguese reset after negation",
+			description: "Não buscamos um senior, mas procuramos um senior.",
+			keyword:     "senior",
+			want:        true,
+		},
+		{
+			name:        "french negated senior",
+			description: "Nous ne cherchons pas un senior.",
+			keyword:     "senior",
+			want:        false,
+		},
+		{
+			name:        "german negative direct cue",
+			description: "Wir suchen einen senior, aber keinen junior.",
+			keyword:     "junior",
+			want:        false,
+		},
+		{
+			name:        "german positive senior",
+			description: "Wir suchen einen senior, aber keinen junior.",
+			keyword:     "senior",
+			want:        true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			job := makeJob("Práctica Profesional en Digitalización", test.description)
+			if got := matcher.MatchesKeyword(job, test.keyword); got != test.want {
+				t.Fatalf("MatchesKeyword() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}

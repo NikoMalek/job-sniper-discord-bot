@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -64,6 +65,15 @@ func TestLoadEmbeddedCatalogs(t *testing.T) {
 	}
 	if len(catalog.BlacklistKeywordAliasGroups()) == 0 {
 		t.Error("BlacklistKeywordAliasGroups() is empty")
+	}
+	cues := catalog.NegationCues()
+	if len(cues) != 5 {
+		t.Errorf("len(NegationCues()) = %d, want 5", len(cues))
+	}
+	spanish, ok := cues["spanish"]
+	if !ok || !slices.Contains(spanish.Negations, "no buscamos") ||
+		!slices.Contains(spanish.Direct, "no") || !slices.Contains(spanish.Resets, "buscamos") {
+		t.Errorf("spanish negation cues = %#v", spanish)
 	}
 }
 
@@ -324,5 +334,36 @@ func TestLoadRejectsMalformedEmbeddedJSON(t *testing.T) {
 	_, _, err := parseCountries([]byte(strings.Repeat("{", 2)))
 	if err == nil || !strings.Contains(err.Error(), "parse countries.json") {
 		t.Fatalf("parseCountries() error = %v, want parse error", err)
+	}
+}
+
+func TestParseNegationCuesValidation(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		raw     string
+		wantErr string
+	}{
+		{
+			name:    "unsupported language",
+			raw:     `{"klingon":{"negations":["no"],"direct":[],"resets":[]}}`,
+			wantErr: "negation_cues.json: unsupported languages: klingon",
+		},
+		{
+			name:    "empty cue",
+			raw:     `{"spanish":{"negations":[""],"direct":[],"resets":[]}}`,
+			wantErr: "negation_cues.json: empty negations cue in spanish",
+		},
+		{
+			name:    "no languages",
+			raw:     `{}`,
+			wantErr: "negation_cues.json: no languages",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := parseNegationCues([]byte(test.raw))
+			if err == nil || err.Error() != test.wantErr {
+				t.Fatalf("parseNegationCues() error = %v, want %q", err, test.wantErr)
+			}
+		})
 	}
 }

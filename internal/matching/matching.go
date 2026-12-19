@@ -17,6 +17,7 @@ import (
 type Matcher struct {
 	keywordAliases  map[string][]string
 	blacklistGroups [][]string
+	negation        *negationFilter
 	language        *languageFilter
 }
 
@@ -33,12 +34,16 @@ func New(ctx context.Context) (*Matcher, error) {
 // NewWithCatalog builds a matcher from an already-loaded catalog. A nil
 // detector selects the package-level detector that is built once.
 func NewWithCatalog(catalog *data.Catalog, detector Detector) *Matcher {
-	matcher := &Matcher{language: newLanguageFilter(detector)}
+	matcher := &Matcher{
+		language: newLanguageFilter(detector),
+		negation: newNegationFilter(nil),
+	}
 	if catalog == nil {
 		return matcher
 	}
 	matcher.keywordAliases = catalog.KeywordAliases()
 	matcher.blacklistGroups = catalog.BlacklistKeywordAliasGroups()
+	matcher.negation = newNegationFilter(catalog.NegationCues())
 	return matcher
 }
 
@@ -130,6 +135,29 @@ func containsNormalizedTerm(normalizedText, normalizedTerm string) bool {
 	return false
 }
 
+func containsPositiveNormalizedTerm(
+	normalizedText, normalizedTerm string, filter *negationFilter,
+) bool {
+	if normalizedTerm == "" {
+		return false
+	}
+	for offset := 0; offset <= len(normalizedText)-len(normalizedTerm); {
+		index := strings.Index(normalizedText[offset:], normalizedTerm)
+		if index < 0 {
+			return false
+		}
+		start := offset + index
+		end := start + len(normalizedTerm)
+		if !hasWordBefore(normalizedText, start) && !hasWordAfter(normalizedText, end) &&
+			!isBlockedSeniorMatch(normalizedText, normalizedTerm, start) &&
+			!filter.negates(normalizedText, start) {
+			return true
+		}
+		offset = start + 1
+	}
+	return false
+}
+
 func isBlockedSeniorMatch(normalizedText, normalizedTerm string, start int) bool {
 	if normalizedTerm != "senior" {
 		return false
@@ -189,7 +217,7 @@ func (m *Matcher) MatchesKeyword(j job.Job, keyword string) bool {
 			}
 			continue
 		}
-		if containsNormalizedTerm(normalizedDescription, variant) {
+		if containsPositiveNormalizedTerm(normalizedDescription, variant, m.negation) {
 			return true
 		}
 	}

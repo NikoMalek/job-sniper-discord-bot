@@ -189,6 +189,9 @@ Comandos:
 - `/add-keyword` y `/remove-keyword`: administra los términos de búsqueda.
   `/add-keyword` acepta varias keywords separadas por comas, por ejemplo:
   `backend, frontend, python`. `/remove-keyword` acepta el mismo formato.
+  El matching ignora keywords negadas en la descripción, por ejemplo
+  `No buscamos necesariamente un experto`; si después aparece `buscamos un
+  experto`, ese sí se considera un match.
 - `/add-blacklist-company` y `/remove-blacklist-company`: ignora o reactiva
   empresas específicas, aceptando coincidencias parciales sin distinguir
   mayúsculas. `/remove-blacklist-company` sugiere las empresas guardadas en el
