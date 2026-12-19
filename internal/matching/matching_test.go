@@ -301,6 +301,16 @@ func TestMatchesKeywordIgnoresNegatedDescription(t *testing.T) {
 			want:        false,
 		},
 		{
+			name: "negated expert after an earlier sentence",
+			description: "La oportunidad de desarrollar un proyecto digital con aplicación real " +
+				"en la fábrica, fortaleciendo tus conocimientos en Power BI, Excel, " +
+				"visualización de datos y desarrollo de soluciones digitales. " +
+				"No buscamos necesariamente un/a experto/a, sino una persona con energía, " +
+				"curiosidad y ganas de aprender.",
+			keyword: "experto",
+			want:    false,
+		},
+		{
 			name:        "negated junior does not hide positive expert",
 			description: "No es un puesto junior, buscamos un experto.",
 			keyword:     "experto",

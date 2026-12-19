@@ -82,7 +82,8 @@ func (f *negationFilter) negates(normalizedText string, termStart int) bool {
 	if direct {
 		limit = directNegationGap
 	}
-	return len(strings.Fields(normalizedText[candidate.end:termStart])) <= limit
+	// candidate.end is relative to prefix, not to normalizedText.
+	return len(strings.Fields(prefix[candidate.end:])) <= limit
 }
 
 func (f *negationFilter) lastNegation(prefix string) (cueMatch, bool, bool) {
