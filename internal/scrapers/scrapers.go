@@ -231,6 +231,11 @@ func DefaultRegistry() *Registry {
 			ProxyMode:  LaborumProxyMode,
 			ProxyHosts: []string{LaborumProxyHost},
 		})
+		empleosPublicosClient := httpclient.NewClient(httpclient.Options{
+			Source:     EmpleosPublicosSource,
+			ProxyMode:  EmpleosPublicosProxyMode,
+			ProxyHosts: []string{EmpleosPublicosProxyHost},
+		})
 		defaultRegistry = NewRegistry(
 			NewGetOnBoardScraper(GetOnBoardOptions{Fetcher: boardClient}),
 			NewChileTrabajosScraper(ChileTrabajosOptions{Fetcher: chileClient}),
@@ -241,6 +246,7 @@ func DefaultRegistry() *Registry {
 			NewFreehireScraper(FreehireOptions{Fetcher: freehireClient}),
 			NewBNEScraper(BNEOptions{Fetcher: bneClient}),
 			NewLaborumScraper(LaborumOptions{Fetcher: laborumClient}),
+			NewEmpleosPublicosScraper(EmpleosPublicosOptions{Fetcher: empleosPublicosClient}),
 		)
 	})
 	return defaultRegistry
