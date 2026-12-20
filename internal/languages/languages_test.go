@@ -1,6 +1,9 @@
 package languages
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestNormalizeLanguageAliasesAndCase(t *testing.T) {
 	tests := []struct {
@@ -135,5 +138,29 @@ func TestTrackingTextFormatsValuesAndFallsBack(t *testing.T) {
 	}
 	if got := TrackingText("missing_key", "english", nil); got != "" {
 		t.Fatalf("TrackingText(unknown) = %q, want empty", got)
+	}
+}
+
+func TestExperimentalDescriptionExplainsRoleAlertsInEveryLanguage(t *testing.T) {
+	tests := []struct {
+		language string
+		want     string
+	}{
+		{language: "spanish", want: "aviso adicional que menciona"},
+		{language: "english", want: "additional alert mentioning"},
+		{language: "portuguese", want: "alerta adicional mencionando"},
+		{language: "french", want: "alerte supplémentaire en mentionnant"},
+		{language: "german", want: "zusätzliche Nachricht mit Erwähnung"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.language, func(t *testing.T) {
+			got := TrackingText("experimental_desc", tt.language, nil)
+			if !strings.Contains(got, tt.want) {
+				t.Errorf("experimental description %q does not contain %q", got, tt.want)
+			}
+			if strings.Contains(got, "?") {
+				t.Errorf("alert-role description contains replacement question marks: %q", got)
+			}
+		})
 	}
 }
