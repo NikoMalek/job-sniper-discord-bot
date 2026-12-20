@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -30,19 +29,6 @@ const (
 	// DefaultFlushConcurrency bounds simultaneous guild deliveries.
 	DefaultFlushConcurrency = 2
 )
-
-var portalSlugOrder = map[string]int{
-	"linkedin":        0,
-	"chiletrabajos":   1,
-	"computrabajo":    2,
-	"firstjob":        3,
-	"getonbrd":        4,
-	"trabajandocom":   5,
-	"freehire":        6,
-	"bne":             7,
-	"laborum":         8,
-	"empleospublicos": 9,
-}
 
 // Store is the narrow persistence contract used by the monitor.
 type Store interface {
@@ -395,25 +381,6 @@ func (m *Monitor) availablePortals() string {
 	if len(portals) == 0 {
 		return "none"
 	}
-	sort.SliceStable(portals, func(i, j int) bool {
-		left, right := portals[i].Slug(), portals[j].Slug()
-		leftOrder, leftKnown := portalSlugOrder[left]
-		rightOrder, rightKnown := portalSlugOrder[right]
-		switch {
-		case leftKnown && rightKnown:
-			if leftOrder != rightOrder {
-				return leftOrder < rightOrder
-			}
-		case leftKnown:
-			return true
-		case rightKnown:
-			return false
-		}
-		if left == right {
-			return portals[i].Source() < portals[j].Source()
-		}
-		return left < right
-	})
 	names := make([]string, 0, len(portals))
 	for _, portal := range portals {
 		names = append(names, portal.Slug())
@@ -684,20 +651,17 @@ func (p *RegistryPortals) Get(slug string) Portal {
 	return p.registry.Get(slug)
 }
 
-// All returns every registered portal ordered by slug.
+// All returns every registered portal in the registry's canonical order.
 func (p *RegistryPortals) All() []Portal {
 	if p == nil || p.registry == nil {
 		return nil
 	}
-	scraperMap := p.registry.Scrapers()
-	slugs := make([]string, 0, len(scraperMap))
-	for slug := range scraperMap {
-		slugs = append(slugs, slug)
-	}
-	sort.Strings(slugs)
+	slugs := p.registry.OrderedSlugs()
 	portals := make([]Portal, 0, len(slugs))
 	for _, slug := range slugs {
-		portals = append(portals, scraperMap[slug])
+		if scraper := p.registry.Get(slug); scraper != nil {
+			portals = append(portals, scraper)
+		}
 	}
 	return portals
 }

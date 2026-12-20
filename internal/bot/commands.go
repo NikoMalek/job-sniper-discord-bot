@@ -26,7 +26,7 @@ func PortalChoices(registry PortalRegistry) []Choice {
 		registry = scrapers.DefaultRegistry()
 	}
 	choices := make([]Choice, 0)
-	for _, slug := range orderedPortalSlugs(registry, defaultPortalOrder()) {
+	for _, slug := range orderedPortalSlugs(registry, registry.OrderedSlugs()) {
 		scraper := registry.Get(slug)
 		if scraper == nil {
 			continue

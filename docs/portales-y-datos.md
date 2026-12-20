@@ -25,7 +25,7 @@ type Scraper interface {
 - `Slug` es el identificador estable guardado en BD (`guild_portals.source`); `Source` es el nombre visible.
 - `BaseScraper` implementa el comportamiento por defecto de cobertura/plan: con `coveredCountries == nil` cubre todo país; si no, compara el código ISO del intent. `Plan` devuelve `Supported` o una `Reason` lista para mostrar (`pauseReason`).
 - `FetchJobs` recibe **una** ubicación ya resuelta como texto, la ventana `maxAgeHours` y los IDs ya conocidos por el caller (clave para FirstJob, que no tiene fechas). Devuelve `job.Job` normalizados (`internal/job/job.go`).
-- `Registry` (con `DefaultRegistry()` como singleton) mapea slug → scraper y se construye una vez en `cmd/jobsniper/main.go`; cada scraper recibe su `httpclient.Client` con su `ProxyMode`/`ProxyHosts`.
+- `Registry` (con `DefaultRegistry()` como singleton) mapea slug → scraper, conserva el orden de registro (`OrderedSlugs()`) como orden canónico compartido por bot y monitor, y se construye una vez en `cmd/jobsniper/main.go`; cada scraper recibe su `httpclient.Client` con su `ProxyMode`/`ProxyHosts`.
 - Al agregar un portal hay que registrarlo en los mismos lugares donde aparecen los demás (búsqueda de un slug existente como `firstjob` es el mapa más rápido).
 
 ## Portales

@@ -791,6 +791,7 @@ func (s *fakeExperimentalStore) filteredDebugReports(source *string) []store.Deb
 
 type fakeRegistry struct {
 	portals map[string]scrapers.Scraper
+	order   []string
 }
 
 func (r *fakeRegistry) Get(slug string) scrapers.Scraper {
@@ -803,6 +804,18 @@ func (r *fakeRegistry) Scrapers() map[string]scrapers.Scraper {
 		result[slug] = scraper
 	}
 	return result
+}
+
+func (r *fakeRegistry) OrderedSlugs() []string {
+	if len(r.order) > 0 {
+		return append([]string(nil), r.order...)
+	}
+	slugs := make([]string, 0, len(r.portals))
+	for slug := range r.portals {
+		slugs = append(slugs, slug)
+	}
+	sort.Strings(slugs)
+	return slugs
 }
 
 func (r *fakeRegistry) PortalNames(slugs []string) []string {
@@ -889,10 +902,13 @@ func channelConfig(channelID int64) store.GuildMonitorConfig {
 }
 
 func basicRegistry() *fakeRegistry {
-	return &fakeRegistry{portals: map[string]scrapers.Scraper{
-		"linkedin": &fakeScraper{slug: "linkedin", source: "LinkedIn"},
-		"chiletrabajos": &fakeScraper{
-			slug: "chiletrabajos", source: "ChileTrabajos", covered: []string{"CL"},
+	return &fakeRegistry{
+		portals: map[string]scrapers.Scraper{
+			"linkedin": &fakeScraper{slug: "linkedin", source: "LinkedIn"},
+			"chiletrabajos": &fakeScraper{
+				slug: "chiletrabajos", source: "ChileTrabajos", covered: []string{"CL"},
+			},
 		},
-	}}
+		order: []string{"linkedin", "chiletrabajos"},
+	}
 }
