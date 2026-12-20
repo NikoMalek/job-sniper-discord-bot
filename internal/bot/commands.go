@@ -183,6 +183,16 @@ func AdminCommandDefinitions(portals []Choice) []*discordgo.ApplicationCommand {
 			"Deja de ignorar vacantes con una palabra clave excluida.",
 			autocompleteOption("keyword", "Palabra o palabras separadas por comas que quieres quitar de la exclusión."),
 		),
+		adminCommand(
+			"add-blacklist-origin",
+			"Ignora vacantes según su origen (ej. whatjobs, reddit, social).",
+			stringOption("origin", "Orígenes a excluir, separados por comas (ej. whatjobs, reddit, social).", true),
+		),
+		adminCommand(
+			"remove-blacklist-origin",
+			"Deja de ignorar vacantes de un origen excluido.",
+			autocompleteOption("origin", "Origen u orígenes separados por comas que quieres quitar de la exclusión."),
+		),
 		adminCommand("help", "Muestra cómo configurar Job Sniper."),
 		adminCommand("add-language", "Configura idiomas permitidos para vacantes.", choiceOption("language", "Idioma que quieres activar.", languages)),
 		adminCommand("remove-language", "Elimina idiomas permitidos.", choiceOption("language", "Idioma que quieres desactivar.", languages)),

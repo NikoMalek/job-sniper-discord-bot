@@ -79,7 +79,8 @@ func BuildHelpEmbed() *Embed {
 					"`/add-language` y `/remove-language` — filtra por idioma. Por defecto acepta todos los idiomas.\n" +
 					"`/add-portal` y `/remove-portal` — activa o desactiva portales. LinkedIn está activo por defecto y puedes sumar ChileTrabajos o Get on Board. Cada portal tiene su propia cobertura: si todas tus ubicaciones quedan fuera, se pausa automáticamente.\n" +
 					"`/add-blacklist-company` y `/remove-blacklist-company` — ignora o vuelve a permitir empresas.\n" +
-					"`/add-blacklist-keyword` y `/remove-blacklist-keyword` — excluye o vuelve a permitir palabras en el título de la oferta (ej. `practicante, docente`), con opción de incluir alias comunes.",
+					"`/add-blacklist-keyword` y `/remove-blacklist-keyword` — excluye o vuelve a permitir palabras en el título de la oferta (ej. `practicante, docente`), con opción de incluir alias comunes.\n" +
+					"`/add-blacklist-origin` y `/remove-blacklist-origin` — ignora o vuelve a permitir orígenes de agregadores (ej. `whatjobs`, `social`).",
 			},
 			{
 				Name: "📋 Consultar configuración",

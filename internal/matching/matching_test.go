@@ -219,6 +219,32 @@ func TestMatchesCompanyBlacklist(t *testing.T) {
 	}
 }
 
+func TestMatchesOriginBlacklist(t *testing.T) {
+	for _, test := range []struct {
+		origin    string
+		blacklist []string
+		want      bool
+	}{
+		{origin: "🌐 WhatJobs", blacklist: []string{"whatjobs"}, want: true},
+		{origin: "🌐 WhatJobs", blacklist: []string{"🌐 WhatJobs"}, want: true},
+		{origin: "🌐 WhatJobs", blacklist: []string{"what🌐jobs"}, want: true},
+		{origin: "what👨‍👩‍👧‍👦jobs", blacklist: []string{"whatjobs"}, want: true},
+		{origin: "🌐WhatJobs", blacklist: []string{"whatjobs"}, want: true},
+		{origin: "🏢 Pandapé (ATS)", blacklist: []string{"pandape"}, want: true},
+		{origin: "💬 Reddit (Social)", blacklist: []string{"social"}, want: true},
+		{origin: "🏢 Greenhouse (ATS)", blacklist: []string{"ats"}, want: true},
+		{origin: "💼 Acme (Sitio de empresa)", blacklist: []string{"sitio de empresa"}, want: true},
+		{origin: "🏢 Greenhouse (ATS)", blacklist: []string{"whatjobs"}, want: false},
+		{origin: "", blacklist: []string{"whatjobs"}, want: false},
+		{origin: "🏢 Greenhouse (ATS)", blacklist: []string{"🌐", "   "}, want: false},
+		{origin: "🌐 WhatJobs", blacklist: nil, want: false},
+	} {
+		if got := MatchesOriginBlacklist(test.origin, test.blacklist); got != test.want {
+			t.Errorf("MatchesOriginBlacklist(%q, %v) = %v, want %v", test.origin, test.blacklist, got, test.want)
+		}
+	}
+}
+
 func TestNewHonorsCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

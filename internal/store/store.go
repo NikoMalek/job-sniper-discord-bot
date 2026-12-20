@@ -40,6 +40,7 @@ type GuildMonitorConfig struct {
 	MaxAgeHours          float64
 	Portals              []string
 	BlacklistedKeywords  []string
+	BlacklistedOrigins   []string
 }
 
 // Location returns the first configured location or the implicit default.

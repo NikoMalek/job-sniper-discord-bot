@@ -102,6 +102,103 @@ func TestDeliverCountsLanguageSkips(t *testing.T) {
 	}
 }
 
+func TestDeliverSkipsBlacklistedOriginsWithoutDroppingOtherPortals(t *testing.T) {
+	monitor, deps := setupMonitor(t, nil)
+	config := channelConfig(1, 10)
+	config.BlacklistedOrigins = []string{"whatjobs"}
+
+	blockedSolo := jobRecord("fh-1", "Freehire", "Python developer", "SomeCorp")
+	blockedSolo.Origin = "🌐 WhatJobs"
+
+	allowedATS := jobRecord("fh-2", "Freehire", "Python backend", "GoodCorp")
+	allowedATS.Origin = "🏢 Greenhouse (ATS)"
+
+	linkedInCopy := jobRecord("li-1", "LinkedIn", "Python engineer", "SharedCorp")
+	freehireBlockedCopy := jobRecord("fh-3", "Freehire", "Python engineer", "SharedCorp")
+	freehireBlockedCopy.Origin = "🌐 WhatJobs"
+	freehireBlockedCopy.URL = linkedInCopy.URL
+
+	monitor.enqueueResults(config, []job.Job{
+		blockedSolo,
+		allowedATS,
+		linkedInCopy,
+		freehireBlockedCopy,
+	})
+	waitFor(t, "flush log", func() bool {
+		return strings.Contains(deps.logs.String(), "flush finished")
+	})
+
+	_, groups := deps.sender.snapshot()
+	if len(groups) != 2 {
+		t.Fatalf("delivered groups = %#v, want 2 groups (allowedATS and linkedInCopy)", groups)
+	}
+	if len(groups[0]) != 1 || groups[0][0].ID != "fh-2" {
+		t.Fatalf("group[0] = %#v, want fh-2", groups[0])
+	}
+	if len(groups[1]) != 1 || groups[1][0].ID != "li-1" {
+		t.Fatalf("group[1] = %#v, want li-1 without blocked Freehire variant", groups[1])
+	}
+	logs := deps.logs.String()
+	for _, want := range []string{
+		"Skipping blacklisted origin '🌐 WhatJobs' for job Freehire:fh-1",
+		"Skipping blacklisted origin '🌐 WhatJobs' for job Freehire:fh-3",
+		"blacklist_origin_skips=2",
+	} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("logs do not contain %q:\n%s", want, logs)
+		}
+	}
+}
+
+func TestDeliverEvaluatesCompanyAndKeywordBlacklistsBeforeOriginFilter(t *testing.T) {
+	monitor, deps := setupMonitor(t, nil)
+	config := channelConfig(1, 10)
+	config.BlacklistedCompanies = []string{"badcorp"}
+	config.BlacklistedKeywords = []string{"intern"}
+	config.BlacklistedOrigins = []string{"whatjobs"}
+
+	// Group 1: shared specific URL where only the WhatJobs variant carries the
+	// blacklisted company name. Company veto must still drop the whole group.
+	directCompanyAlias := jobRecord("li-comp", "LinkedIn", "Python engineer", "Confidential")
+	directCompanyAlias.URL = "https://careers.example.com/jobs/12345"
+	blockedOriginBadCompany := jobRecord("fh-comp", "Freehire", "Python engineer", "BadCorp S.A.")
+	blockedOriginBadCompany.Origin = "🌐 WhatJobs"
+	blockedOriginBadCompany.URL = directCompanyAlias.URL
+
+	// Group 2: shared specific URL where only the WhatJobs variant carries the
+	// blacklisted title keyword. Keyword veto must still drop the whole group.
+	directCleanTitle := jobRecord("li-kw", "LinkedIn", "Python engineer", "GoodCorp")
+	directCleanTitle.URL = "https://careers.example.com/jobs/67890"
+	blockedOriginBadKeyword := jobRecord("fh-kw", "Freehire", "Python intern", "GoodCorp")
+	blockedOriginBadKeyword.Origin = "🌐 WhatJobs"
+	blockedOriginBadKeyword.URL = directCleanTitle.URL
+
+	monitor.enqueueResults(config, []job.Job{
+		directCompanyAlias,
+		blockedOriginBadCompany,
+		directCleanTitle,
+		blockedOriginBadKeyword,
+	})
+	waitFor(t, "flush log", func() bool {
+		return strings.Contains(deps.logs.String(), "flush finished")
+	})
+
+	_, groups := deps.sender.snapshot()
+	if len(groups) != 0 {
+		t.Fatalf("delivered groups = %#v, want none when group violates company/keyword blacklist", groups)
+	}
+	logs := deps.logs.String()
+	for _, want := range []string{
+		"blacklist_skips=2",
+		"blacklist_keyword_skips=2",
+		"blacklist_origin_skips=0",
+	} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("logs do not contain %q:\n%s", want, logs)
+		}
+	}
+}
+
 func TestDeliverGroupsDuplicateVariants(t *testing.T) {
 	monitor, deps := setupMonitor(t, nil)
 	first := jobRecord("one", "LinkedIn", "Python engineer", "Acme")

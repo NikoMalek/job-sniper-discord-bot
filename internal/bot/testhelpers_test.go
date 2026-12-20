@@ -35,6 +35,8 @@ type fakeStore struct {
 	removeCompanyErr  error
 	addBlockedErr     error
 	removeBlockedErr  error
+	addOriginErr      error
+	removeOriginErr   error
 	addLanguageErr    error
 	removeLanguageErr error
 	addPortalErr      error
@@ -201,6 +203,32 @@ func (s *fakeStore) RemoveBlacklistedKeyword(_ context.Context, _ int64, keyword
 	return false, nil
 }
 
+func (s *fakeStore) AddBlacklistedOrigin(_ context.Context, _ int64, origin string) (bool, error) {
+	if s.addOriginErr != nil {
+		return false, s.addOriginErr
+	}
+	value := strings.ToLower(origin)
+	if containsString(s.config.BlacklistedOrigins, value) {
+		return false, nil
+	}
+	s.config.BlacklistedOrigins = append(s.config.BlacklistedOrigins, value)
+	return true, nil
+}
+
+func (s *fakeStore) RemoveBlacklistedOrigin(_ context.Context, _ int64, origin string) (bool, error) {
+	if s.removeOriginErr != nil {
+		return false, s.removeOriginErr
+	}
+	value := strings.ToLower(origin)
+	for index, existing := range s.config.BlacklistedOrigins {
+		if existing == value {
+			s.config.BlacklistedOrigins = append(s.config.BlacklistedOrigins[:index], s.config.BlacklistedOrigins[index+1:]...)
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (s *fakeStore) AddLanguage(_ context.Context, _ int64, language string) (bool, error) {
 	if s.addLanguageErr != nil {
 		return false, s.addLanguageErr
@@ -255,6 +283,7 @@ func (s *fakeStore) GetGuildConfig(context.Context, int64) (store.GuildMonitorCo
 	config.Keywords = append([]string(nil), s.config.Keywords...)
 	config.BlacklistedCompanies = append([]string(nil), s.config.BlacklistedCompanies...)
 	config.BlacklistedKeywords = append([]string(nil), s.config.BlacklistedKeywords...)
+	config.BlacklistedOrigins = append([]string(nil), s.config.BlacklistedOrigins...)
 	config.Languages = append([]string(nil), s.config.Languages...)
 	config.Portals = append([]string(nil), s.config.Portals...)
 	return config, s.getConfigErr

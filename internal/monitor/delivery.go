@@ -23,6 +23,7 @@ type deliveryCounters struct {
 	keywordSkips          int
 	blacklistSkips        int
 	blacklistKeywordSkips int
+	blacklistOriginSkips  int
 	sendFailures          int
 	roleAlertsSent        int
 	roleAlertsFailed      int
@@ -156,13 +157,6 @@ func (m *Monitor) deliver(
 			return err
 		}
 		label := groupLabel(group)
-		if len(group) > 1 {
-			counters.duplicateGroups++
-			counters.groupedJobs += len(group)
-			m.log.Info(fmt.Sprintf(
-				"Duplicate group detected for guild %d: %s", config.GuildID, label,
-			))
-		}
 		if company, blocked := blockedCompany(group, config.BlacklistedCompanies); blocked {
 			counters.blacklistSkips += len(group)
 			m.log.Info(fmt.Sprintf(
@@ -179,25 +173,51 @@ func (m *Monitor) deliver(
 			))
 			continue
 		}
-		if !anyMatchesLanguage(m.matcher, group, config.Languages) {
-			counters.languageSkips += len(group)
+		allowed := group
+		if len(config.BlacklistedOrigins) > 0 {
+			allowed = make([]job.Job, 0, len(group))
+			for _, record := range group {
+				if matching.MatchesOriginBlacklist(record.Origin, config.BlacklistedOrigins) {
+					counters.blacklistOriginSkips++
+					m.log.Info(fmt.Sprintf(
+						"Skipping blacklisted origin %s for job %s:%s in guild %d",
+						repr(record.Origin), record.Source, record.ID, config.GuildID,
+					))
+					continue
+				}
+				allowed = append(allowed, record)
+			}
+			if len(allowed) == 0 {
+				continue
+			}
+		}
+		label = groupLabel(allowed)
+		if len(allowed) > 1 {
+			counters.duplicateGroups++
+			counters.groupedJobs += len(allowed)
+			m.log.Info(fmt.Sprintf(
+				"Duplicate group detected for guild %d: %s", config.GuildID, label,
+			))
+		}
+		if !anyMatchesLanguage(m.matcher, allowed, config.Languages) {
+			counters.languageSkips += len(allowed)
 			m.log.Info(fmt.Sprintf(
 				"Skipping language-mismatched job group [%s] (%s) for guild %d",
-				label, repr(group[0].Title), config.GuildID,
+				label, repr(allowed[0].Title), config.GuildID,
 			))
 			continue
 		}
-		if !anyMatchesKeyword(m.matcher, group, config.Keywords) {
-			counters.keywordSkips += len(group)
+		if !anyMatchesKeyword(m.matcher, allowed, config.Keywords) {
+			counters.keywordSkips += len(allowed)
 			m.log.Info(fmt.Sprintf(
 				"Skipping non-matching job group [%s] (%s) for guild %d",
-				label, repr(group[0].Title), config.GuildID,
+				label, repr(allowed[0].Title), config.GuildID,
 			))
 			continue
 		}
 
 		roleTargets, err := m.roleDeliveries(
-			ctx, config.GuildID, roleAlerts, roleChannel, normalChannelID, group,
+			ctx, config.GuildID, roleAlerts, roleChannel, normalChannelID, allowed,
 		)
 		if err != nil {
 			return err
@@ -206,8 +226,8 @@ func (m *Monitor) deliver(
 			continue
 		}
 
-		fresh := make([]job.Job, 0, len(group))
-		for _, record := range group {
+		fresh := make([]job.Job, 0, len(allowed))
+		for _, record := range allowed {
 			inserted, err := m.store.MarkNotified(
 				ctx, config.GuildID, record.ID, record.Source,
 			)
@@ -289,14 +309,15 @@ func (m *Monitor) deliver(
 		"Guild %d flush finished: portals=%s sent_by_source=%s unique=%d "+
 			"sent_messages=%d sent_variants=%d duplicate_groups=%d grouped_jobs=%d "+
 			"already_seen=%d language_skips=%d keyword_skips=%d blacklist_skips=%d "+
-			"blacklist_keyword_skips=%d send_failures=%d role_alerts_sent=%d "+
-			"role_alerts_failed=%d",
+			"blacklist_keyword_skips=%d blacklist_origin_skips=%d send_failures=%d "+
+			"role_alerts_sent=%d role_alerts_failed=%d",
 		config.GuildID, joinCounts(scrapedBySource, sourceOrder),
 		joinCounts(sentBySource, sentOrder), len(unique),
 		counters.sentMessages, counters.sentVariants, counters.duplicateGroups,
 		counters.groupedJobs, counters.alreadySeen, counters.languageSkips,
 		counters.keywordSkips, counters.blacklistSkips, counters.blacklistKeywordSkips,
-		counters.sendFailures, counters.roleAlertsSent, counters.roleAlertsFailed,
+		counters.blacklistOriginSkips, counters.sendFailures,
+		counters.roleAlertsSent, counters.roleAlertsFailed,
 	))
 	return nil
 }

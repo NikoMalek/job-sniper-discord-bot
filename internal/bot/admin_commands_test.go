@@ -2,10 +2,12 @@ package bot
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/config"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/scrapers"
@@ -18,7 +20,8 @@ func TestAdminCommandDefinitions(t *testing.T) {
 	wantNames := []string{
 		"set-channel", "set-location", "add-location", "remove-location", "set-max-age",
 		"add-keyword", "remove-keyword", "add-blacklist-company", "remove-blacklist-company",
-		"add-blacklist-keyword", "remove-blacklist-keyword", "help", "add-language",
+		"add-blacklist-keyword", "remove-blacklist-keyword", "add-blacklist-origin",
+		"remove-blacklist-origin", "help", "add-language",
 		"remove-language", "add-portal", "remove-portal", "list-languages", "list-portals",
 		"list-locations", "list-keywords", "status",
 	}
@@ -48,7 +51,7 @@ func TestAdminCommandDefinitions(t *testing.T) {
 		!option.Required || len(option.ChannelTypes) != 1 || option.ChannelTypes[0] != discordgo.ChannelTypeGuildText {
 		t.Errorf("set-channel option = %#v", option)
 	}
-	for _, name := range []string{"remove-location", "remove-keyword", "remove-blacklist-keyword", "remove-blacklist-company", "add-portal", "remove-portal"} {
+	for _, name := range []string{"remove-location", "remove-keyword", "remove-blacklist-keyword", "remove-blacklist-company", "remove-blacklist-origin", "add-portal", "remove-portal"} {
 		if !byName[name].Options[0].Autocomplete {
 			t.Errorf("%s option is not autocomplete", name)
 		}
@@ -87,6 +90,137 @@ func TestAddAndRemoveLanguage(t *testing.T) {
 	}
 	if got, want := responseContent(t, response), "Idiomas eliminados: **spanish**."; got != want {
 		t.Fatalf("remove = %q, want %q", got, want)
+	}
+}
+
+func TestAddRemoveAndAutocompleteBlacklistOrigin(t *testing.T) {
+	st := &fakeStore{}
+	admin := newTestAdmin(t, st, basicRegistry())
+
+	response, err := admin.AddBlacklistOrigin(context.Background(), 1, "🌐 WhatJobs, Pandapé, whatjobs")
+	if err != nil {
+		t.Fatalf("AddBlacklistOrigin() error = %v", err)
+	}
+	if got, want := responseContent(t, response), "Orígenes ignorados agregados: **whatjobs, pandape**."; got != want {
+		t.Fatalf("add = %q, want %q", got, want)
+	}
+
+	response, err = admin.AddBlacklistOrigin(context.Background(), 1, "WHATJOBS")
+	if err != nil {
+		t.Fatalf("AddBlacklistOrigin(dup) error = %v", err)
+	}
+	if got, want := responseContent(t, response), "Todos esos orígenes ya estaban en la lista de exclusión."; got != want {
+		t.Fatalf("dup = %q, want %q", got, want)
+	}
+
+	response, err = admin.AddBlacklistOrigin(context.Background(), 1, "what🌐jobs")
+	if err != nil {
+		t.Fatalf("AddBlacklistOrigin(interior emoji) error = %v", err)
+	}
+	if got, want := responseContent(t, response), "Todos esos orígenes ya estaban en la lista de exclusión."; got != want {
+		t.Fatalf("interior emoji = %q, want %q", got, want)
+	}
+
+	response, err = admin.AddBlacklistOrigin(context.Background(), 1, "🌐")
+	if err != nil {
+		t.Fatalf("AddBlacklistOrigin(emoji only) error = %v", err)
+	}
+	if got, want := responseContent(t, response), "Debes indicar al menos un origen válido para excluir (ej. whatjobs, reddit, social)."; got != want {
+		t.Fatalf("emoji = %q, want %q", got, want)
+	}
+
+	choices, err := admin.RemoveBlacklistOriginAutocomplete(context.Background(), 1, "🌐 What")
+	if err != nil {
+		t.Fatalf("RemoveBlacklistOriginAutocomplete() error = %v", err)
+	}
+	if len(choices) != 1 || choices[0].Value != "whatjobs" {
+		t.Fatalf("autocomplete choices = %#v, want [whatjobs]", choices)
+	}
+
+	listResp, err := admin.ListKeywords(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("ListKeywords() error = %v", err)
+	}
+	if got := responseContent(t, listResp); !strings.Contains(got, "**Orígenes ignorados:** whatjobs, pandape") {
+		t.Fatalf("ListKeywords() missing blacklisted origins: %q", got)
+	}
+
+	response, err = admin.RemoveBlacklistOrigin(context.Background(), 1, "🌐 WhatJobs, desconocido")
+	if err != nil {
+		t.Fatalf("RemoveBlacklistOrigin() error = %v", err)
+	}
+	if got, want := responseContent(t, response), "Orígenes excluidos eliminados: **whatjobs**."; got != want {
+		t.Fatalf("remove = %q, want %q", got, want)
+	}
+
+	response, err = admin.RemoveBlacklistOrigin(context.Background(), 1, "whatjobs")
+	if err != nil {
+		t.Fatalf("RemoveBlacklistOrigin(missing) error = %v", err)
+	}
+	if got, want := responseContent(t, response), "No encontré ninguno de esos orígenes en la lista de exclusión."; got != want {
+		t.Fatalf("missing = %q, want %q", got, want)
+	}
+}
+
+func TestBlacklistOriginResponsesRespectDiscordLimit(t *testing.T) {
+	channelID := int64(555)
+	st := &fakeStore{config: store.GuildMonitorConfig{
+		ChannelID:   &channelID,
+		Portals:     []string{"linkedin"},
+		Locations:   []string{"Chile"},
+		Keywords:    []string{"python"},
+		MaxAgeHours: 24,
+	}}
+	admin := newTestAdmin(t, st, basicRegistry())
+
+	longOrigins := make([]string, 0, 25)
+	for i := 0; i < 25; i++ {
+		longOrigins = append(longOrigins, fmt.Sprintf("origen%02d%s", i, strings.Repeat("x", 85)))
+	}
+	csv := strings.Join(longOrigins, ", ")
+
+	addResp, err := admin.AddBlacklistOrigin(context.Background(), 1, csv)
+	if err != nil {
+		t.Fatalf("AddBlacklistOrigin(large) error = %v", err)
+	}
+	addContent := responseContent(t, addResp)
+	if utf8.RuneCountInString(addContent) > maxDiscordContentRunes {
+		t.Fatalf("add content length = %d, want <= %d", utf8.RuneCountInString(addContent), maxDiscordContentRunes)
+	}
+	if want := "Orígenes ignorados agregados: **25**."; addContent != want {
+		t.Fatalf("add content = %q, want %q", addContent, want)
+	}
+
+	listResp, err := admin.ListKeywords(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("ListKeywords(large origins) error = %v", err)
+	}
+	listContent := responseContent(t, listResp)
+	if utf8.RuneCountInString(listContent) > maxDiscordContentRunes {
+		t.Fatalf("list content length = %d, want <= %d", utf8.RuneCountInString(listContent), maxDiscordContentRunes)
+	}
+	for _, want := range []string{
+		"**Canal:** <#555>",
+		"**Palabras clave:** python",
+		"**Orígenes ignorados:** ",
+		" más)",
+		"**Idiomas:** Todos",
+	} {
+		if !strings.Contains(listContent, want) {
+			t.Errorf("ListKeywords(large) missing %q in %q", want, listContent)
+		}
+	}
+
+	removeResp, err := admin.RemoveBlacklistOrigin(context.Background(), 1, csv)
+	if err != nil {
+		t.Fatalf("RemoveBlacklistOrigin(large) error = %v", err)
+	}
+	removeContent := responseContent(t, removeResp)
+	if utf8.RuneCountInString(removeContent) > maxDiscordContentRunes {
+		t.Fatalf("remove content length = %d, want <= %d", utf8.RuneCountInString(removeContent), maxDiscordContentRunes)
+	}
+	if want := "Orígenes excluidos eliminados: **25**."; removeContent != want {
+		t.Fatalf("remove content = %q, want %q", removeContent, want)
 	}
 }
 
@@ -289,6 +423,7 @@ func TestListLocationsAndKeywords(t *testing.T) {
 		"**Palabras clave:** python",
 		"**Palabras excluidas:** Ninguna",
 		"**Empresas ignoradas:** Ninguna",
+		"**Orígenes ignorados:** Ninguno",
 		"**Idiomas:** Todos",
 	} {
 		if !strings.Contains(got, part) {
