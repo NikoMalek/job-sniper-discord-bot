@@ -6,6 +6,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/NikoMalek/job-sniper-discord-bot/internal/hiddenlink"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/job"
 )
 
@@ -148,6 +149,42 @@ func TestBuildJobsEmbedMultipleSources(t *testing.T) {
 	wantFooter := "Fuentes: LinkedIn, Get on Board • Publicada: hace 3 horas"
 	if embed.Footer == nil || embed.Footer.Text != wantFooter {
 		t.Errorf("footer = %+v, want %q", embed.Footer, wantFooter)
+	}
+}
+
+func TestBuildExperimentalJobsEmbedHidesURLAndRespectsDescriptionLimit(t *testing.T) {
+	now := notifierTestNow()
+	record := job.Job{
+		Title: "Developer", Company: "Acme", Location: "Santiago",
+		URL: "https://example.com/job/123", Source: "LinkedIn",
+	}
+
+	embed, err := BuildExperimentalJobsEmbed([]job.Job{record}, now)
+	if err != nil {
+		t.Fatalf("build experimental embed: %v", err)
+	}
+	if strings.Contains(embed.Description, record.URL) ||
+		strings.Contains(embed.Description, "](") {
+		t.Errorf("description contains a visible or clickable link: %q", embed.Description)
+	}
+	if decoded, ok := hiddenlink.Decode(embed.Description); !ok || decoded != record.URL {
+		t.Errorf("hidden URL = %q, %v; want %q, true", decoded, ok, record.URL)
+	}
+	if got := utf8.RuneCountInString(embed.Description); got > embedDescriptionLimit {
+		t.Errorf("description length = %d, want <= %d", got, embedDescriptionLimit)
+	}
+
+	longURL := "https://example.com/" + strings.Repeat("x", 520)
+	record.URL = longURL
+	longEmbed, err := BuildExperimentalJobsEmbed([]job.Job{record}, now)
+	if err != nil {
+		t.Fatalf("build experimental embed with long URL: %v", err)
+	}
+	if got := utf8.RuneCountInString(longEmbed.Description); got > embedDescriptionLimit {
+		t.Errorf("long description length = %d, want <= %d", got, embedDescriptionLimit)
+	}
+	if _, ok := hiddenlink.Decode(longEmbed.Description); ok {
+		t.Error("long URL should be omitted when its hidden payload exceeds the description limit")
 	}
 }
 

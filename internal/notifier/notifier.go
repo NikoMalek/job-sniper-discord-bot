@@ -122,8 +122,10 @@ func buildJobsEmbed(jobs []job.Job, now time.Time, experimental bool) (*discordg
 	embed.Description = strings.Join(descriptionParts, "\n\n")
 
 	if experimental && primary.URL != "" {
-		// Pegado al final del texto (sin "\n\n") para no dejar una línea vacía.
-		embed.Description += hiddenlink.Encode(primary.URL)
+		hidden := hiddenlink.Encode(primary.URL)
+		if utf8.RuneCountInString(embed.Description)+utf8.RuneCountInString(hidden) <= embedDescriptionLimit {
+			embed.Description += hidden
+		}
 	}
 
 	published := display(primary.PublishedAt, dateFallback, dateLimit)
