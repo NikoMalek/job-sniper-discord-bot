@@ -72,6 +72,36 @@ func stringOption(name, description string, required bool) *discordgo.Applicatio
 	}
 }
 
+func subCommand(
+	name, description string, options ...*discordgo.ApplicationCommandOption,
+) *discordgo.ApplicationCommandOption {
+	return &discordgo.ApplicationCommandOption{
+		Type:        discordgo.ApplicationCommandOptionSubCommand,
+		Name:        name,
+		Description: description,
+		Options:     options,
+	}
+}
+
+func roleOption(name, description string) *discordgo.ApplicationCommandOption {
+	return &discordgo.ApplicationCommandOption{
+		Type:        discordgo.ApplicationCommandOptionRole,
+		Name:        name,
+		Description: description,
+		Required:    true,
+	}
+}
+
+func channelOption(name, description string, required bool) *discordgo.ApplicationCommandOption {
+	return &discordgo.ApplicationCommandOption{
+		Type:         discordgo.ApplicationCommandOptionChannel,
+		Name:         name,
+		Description:  description,
+		Required:     required,
+		ChannelTypes: []discordgo.ChannelType{discordgo.ChannelTypeGuildText},
+	}
+}
+
 func autocompleteOption(name, description string) *discordgo.ApplicationCommandOption {
 	option := stringOption(name, description, true)
 	option.Autocomplete = true
@@ -133,7 +163,7 @@ func AdminCommandDefinitions(portals []Choice) []*discordgo.ApplicationCommand {
 		adminCommand("add-keyword", "Agrega una palabra clave.", stringOption("keyword", "keyword", true)),
 		adminCommand("remove-keyword", "Elimina una palabra clave.", autocompleteOption("keyword", "keyword")),
 		adminCommand("add-blacklist-company", "Ignora vacantes de una empresa.", stringOption("company", "company", true)),
-		adminCommand("remove-blacklist-company", "Deja de ignorar una empresa.", stringOption("company", "company", true)),
+		adminCommand("remove-blacklist-company", "Deja de ignorar una empresa.", autocompleteOption("company", "company")),
 		adminCommand(
 			"add-blacklist-keyword",
 			"Ignora vacantes por palabras en el título (opcional: incluir alias comunes).",
@@ -166,7 +196,7 @@ func AdminCommandDefinitions(portals []Choice) []*discordgo.ApplicationCommand {
 		adminCommand("help", "Muestra cómo configurar Job Sniper."),
 		adminCommand("add-language", "Configura idiomas permitidos para vacantes.", choiceOption("language", "Idioma que quieres activar.", languages)),
 		adminCommand("remove-language", "Elimina idiomas permitidos.", choiceOption("language", "Idioma que quieres desactivar.", languages)),
-		adminCommand("add-portal", "Activa un portal de empleo para este servidor.", choiceOption("portal", "Portal que quieres activar.", portals)),
+		adminCommand("add-portal", "Activa un portal de empleo para este servidor.", autocompleteOption("portal", "Portal que quieres activar.")),
 		adminCommand("remove-portal", "Desactiva un portal de empleo de este servidor.", autocompleteOption("portal", "Portal activo o pausado que quieres desactivar.")),
 		adminCommand("list-languages", "Muestra los idiomas disponibles y los activos en este servidor."),
 		adminCommand("list-portals", "Muestra los portales disponibles, su estado y cobertura."),

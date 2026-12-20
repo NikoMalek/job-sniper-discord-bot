@@ -62,6 +62,7 @@ type ClientOptions struct {
 	ApplicationLookup ApplicationResolver
 	InteractionSender InteractionSender
 	ExperimentalStore ExperimentalStore
+	ExperimentalRoles RoleResolver
 	Experimental      *Experimental
 }
 
@@ -86,6 +87,9 @@ type Client struct {
 	closeErr           error
 	readyOnce          sync.Once
 	ready              chan struct{}
+
+	paginationMu    sync.Mutex
+	paginationViews map[string]*paginationSession
 }
 
 // NewClient builds a client and registers its event handlers.
@@ -161,12 +165,17 @@ func NewClient(options ClientOptions) (*Client, error) {
 		responded:         make(map[string]bool),
 		ready:             make(chan struct{}),
 	}
+	roles := options.ExperimentalRoles
+	if roles == nil {
+		roles = NewDiscordRoleResolver(session)
+	}
 	client.experimental = options.Experimental
 	if client.experimental == nil && experimentalStore != nil {
 		created, err := NewExperimental(ExperimentalOptions{
 			Store:    experimentalStore,
 			Registry: registry,
 			Messages: sender,
+			Roles:    roles,
 			Sync: func(ctx context.Context, guildID int64, enabled bool) error {
 				return client.SyncExperimentalCommands(ctx, guildID, enabled)
 			},
@@ -450,7 +459,9 @@ func (c *Client) onInteractionCreate(_ *discordgo.Session, event *discordgo.Inte
 	case discordgo.InteractionApplicationCommandAutocomplete:
 		c.handleAutocomplete(ctx, interaction)
 	case discordgo.InteractionMessageComponent:
-		c.handleExperimentalInteraction(ctx, interaction, "component")
+		if !c.handleAdminPagination(ctx, interaction) {
+			c.handleExperimentalInteraction(ctx, interaction, "component")
+		}
 	case discordgo.InteractionModalSubmit:
 		c.handleExperimentalInteraction(ctx, interaction, "modal")
 	case discordgo.InteractionApplicationCommand:
@@ -572,6 +583,10 @@ func (c *Client) handleAutocomplete(ctx context.Context, interaction *discordgo.
 		choices, err = c.admin.RemoveBlacklistKeywordAutocomplete(ctx, guildID, current)
 	case "remove-blacklist-origin":
 		choices, err = c.admin.RemoveBlacklistOriginAutocomplete(ctx, guildID, current)
+	case "remove-blacklist-company":
+		choices, err = c.admin.RemoveBlacklistCompanyAutocomplete(ctx, guildID, current)
+	case "add-portal":
+		choices, err = c.admin.AddPortalAutocomplete(ctx, guildID, current)
 	case "remove-portal":
 		choices, err = c.admin.RemovePortalAutocomplete(ctx, guildID, current)
 	default:
@@ -593,18 +608,32 @@ func (c *Client) handleAutocomplete(ctx context.Context, interaction *discordgo.
 }
 
 func focusedOption(data discordgo.ApplicationCommandInteractionData) (name, value string) {
-	for _, option := range data.Options {
-		if option == nil {
-			continue
-		}
-		if option.Focused {
-			return option.Name, optionStringValue(option)
-		}
+	if foundName, foundValue, ok := findFocusedOption(data.Options); ok {
+		return foundName, foundValue
 	}
 	if len(data.Options) > 0 && data.Options[0] != nil {
 		return data.Options[0].Name, optionStringValue(data.Options[0])
 	}
 	return "", ""
+}
+
+func findFocusedOption(options []*discordgo.ApplicationCommandInteractionDataOption) (name, value string, ok bool) {
+	for _, option := range options {
+		if option == nil {
+			continue
+		}
+		if option.Focused {
+			return option.Name, optionStringValue(option), true
+		}
+		if nestedName, nestedValue, nested := findFocusedOption(option.Options); nested {
+			return nestedName, nestedValue, true
+		}
+	}
+	return "", "", false
+}
+
+func topLevelOption(data discordgo.ApplicationCommandInteractionData, name string) *discordgo.ApplicationCommandInteractionDataOption {
+	return data.GetOption(name)
 }
 
 func optionStringValue(option *discordgo.ApplicationCommandInteractionDataOption) string {
@@ -716,9 +745,23 @@ func (c *Client) respond(ctx context.Context, interaction *discordgo.Interaction
 		c.mu.Unlock()
 	}()
 	if done {
-		if err := c.sender.Followup(ctx, interaction, response.Content); err != nil {
+		if err := c.sender.Followup(ctx, interaction, responseText(response)); err != nil {
 			slog.Warn("Could not send followup", "interaction_id", interaction.ID, "error", err)
 		}
+		return
+	}
+	if response.Pagination != nil && len(response.Pagination.Pages) > 1 {
+		messageID, err := c.sender.RespondAndCapture(ctx, interaction, commandResponse(response))
+		if err != nil {
+			slog.Warn("Could not answer paginated interaction", "interaction_id", interaction.ID, "error", err)
+			return
+		}
+		c.putPagination(messageID, &paginationSession{
+			Kind:    response.Pagination.Kind,
+			GuildID: parseSnowflake(interaction.GuildID),
+			Pages:   response.Pagination.Pages,
+			Page:    response.Pagination.Page,
+		})
 		return
 	}
 	if err := c.sender.Respond(ctx, interaction, commandResponse(response)); err != nil {
@@ -726,9 +769,34 @@ func (c *Client) respond(ctx context.Context, interaction *discordgo.Interaction
 	}
 }
 
+// responseText returns the text of the current page, if the response is
+// paginated, or the plain content otherwise.
+func responseText(response Response) string {
+	if response.Pagination == nil || len(response.Pagination.Pages) == 0 {
+		return response.Content
+	}
+	page := response.Pagination.Page
+	if page < 0 || page >= len(response.Pagination.Pages) {
+		page = 0
+	}
+	return response.Pagination.Pages[page]
+}
+
 func commandResponse(response Response) *discordgo.InteractionResponse {
+	content := responseText(response)
+	var components []discordgo.MessageComponent
+	if response.Pagination != nil && len(response.Pagination.Pages) > 1 {
+		page := response.Pagination.Page
+		if page < 0 || page >= len(response.Pagination.Pages) {
+			page = 0
+		}
+		components = adminPaginationComponents(
+			response.Pagination.Kind, page, len(response.Pagination.Pages),
+		)
+	}
 	data := &discordgo.InteractionResponseData{
-		Content: response.Content,
+		Content:    content,
+		Components: components,
 	}
 	if response.Ephemeral {
 		data.Flags = discordgo.MessageFlagsEphemeral

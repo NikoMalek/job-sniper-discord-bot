@@ -63,10 +63,17 @@ Se embeben con `//go:embed *.json` y los valida `data.Load`
 | `empleospublicos_locations.json` | `empleospublicos.go` | `regions[]` de Chile: `value` exacto (param. `region` de `apiConvocatorias.ashx`), `label`, `aliases` de ciudades/comunas → región |
 | `keyword_aliases.json` | `keywords.go` | Alias de palabras clave para matching (p. ej. variantes de roles) |
 | `blacklist_keyword_alias_groups.json` | `keywords.go` | Grupos de alias para `/add-blacklist-keyword` con `incluir_alias` |
+| `negation_cues.json` | `negation.go` | Por idioma: `negations` (frases), `direct` (negadores de una palabra) y `resets` (contraste/requerimiento positivo) para descartar matches negados en la descripción |
 
 Tras editar cualquier JSON: `go test ./internal/data/...` y reiniciar el bot
 (la validación de referencias corre en `data.Load`). Procedimiento paso a paso en la
 skill `.opencode/skills/job-sniper-datos-ubicaciones/SKILL.md`.
+
+En `negation_cues.json` se pueden agregar o quitar frases y marcadores sin tocar
+Go. El guard se aplica solo al fallback de descripción de `MatchesKeyword`: una
+frase de `negations` gobierna hasta 6 palabras después de ella; un `direct` solo
+si está pegado a la keyword; un `resets` posterior reactiva el match. Estas
+distancias viven en `internal/matching/negation.go`.
 
 ## Agregar un portal nuevo (checklist)
 

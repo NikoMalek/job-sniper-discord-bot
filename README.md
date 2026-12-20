@@ -193,9 +193,13 @@ Comandos:
 - `/add-keyword` y `/remove-keyword`: administra los términos de búsqueda.
   `/add-keyword` acepta varias keywords separadas por comas, por ejemplo:
   `backend, frontend, python`. `/remove-keyword` acepta el mismo formato.
+  El matching ignora keywords negadas en la descripción, por ejemplo
+  `No buscamos necesariamente un experto`; si después aparece `buscamos un
+  experto`, ese sí se considera un match.
 - `/add-blacklist-company` y `/remove-blacklist-company`: ignora o reactiva
   empresas específicas, aceptando coincidencias parciales sin distinguir
-  mayúsculas.
+  mayúsculas. `/remove-blacklist-company` sugiere las empresas guardadas en el
+  servidor.
 - `/add-blacklist-keyword` y `/remove-blacklist-keyword`: excluye o vuelve a
   permitir vacantes cuyo título contenga ciertas palabras clave (por ejemplo
   `practicante, docente`), normalizando mayúsculas y acentos. Acepta varias
@@ -216,12 +220,14 @@ Comandos:
 - `/add-portal` y `/remove-portal`: activa o desactiva portales de empleo
   (`linkedin`, `chiletrabajos`, `computrabajo`, `getonbrd`, `firstjob`,
   `trabajandocom`, `freehire`, `bne`, `laborum`, `empleospublicos`).
-  Cada servidor debe conservar al menos uno activo. `/add-portal` ofrece todos
-  los portales disponibles y rechaza uno incompatible con las ubicaciones
-  actuales, explicando cómo corregirlo. `/remove-portal` solo ofrece los
-  portales configurados en el servidor, tanto activos (✅) como pausados (⏸️).
+  Cada servidor debe conservar al menos uno activo. `/add-portal` sugiere solo
+  los portales que aún no están activos y rechaza uno incompatible con las
+  ubicaciones actuales, explicando cómo corregirlo. `/remove-portal` solo ofrece
+  los portales configurados en el servidor, tanto activos (✅) como pausados (⏸️).
 - `/list-portals`: muestra cada portal como `activo (✅)` o `pausado(⏸️)`, con la
-  búsqueda resultante y su cobertura.
+  búsqueda resultante y su cobertura. Si la respuesta supera el límite de
+  Discord, se divide en páginas navegables con botones **Anterior** y
+  **Siguiente**.
 - `/list-locations`: muestra las ubicaciones actuales, cómo se traducen en
   cada portal y los formatos aceptados.
 - `/list-keywords`: muestra la configuración actual, incluidas las ubicaciones,
@@ -242,7 +248,7 @@ Al presionar **Ver oferta** la oferta queda registrada como `sin responder`;
 al enviar el modal, esa misma fila pasa a `Postulado` u `Omitido` al responder. Si se cierra con la X/Escape, Discord no avisa
 al bot y la oferta se mantiene como `sin responder`.
 
-En el modo experimental aparecen tres
+En el modo experimental aparecen cuatro
 comandos adicionales, que se sincronizan solo en el servidor que activó la
 función y desaparecen al desactivarla:
 
@@ -261,6 +267,27 @@ función y desaparecen al desactivarla:
   portal, cargo enlazado, estado (*Postulado*, *Omitido* o *Sin responder*) y el texto dejado. El
   parámetro opcional `source` sugiere portales activos en el servidor (por
   ejemplo, `LinkedIn`).
+- `/alert-role`: configura avisos adicionales que mencionan a un rol cuando una
+  vacante coincide con sus palabras clave. El rol es el identificador de la
+  regla: no hay nombre ni etiqueta extra. Subcomandos:
+  - `/alert-role add rol:@junior keywords:junior, jr, trainee` crea la regla o
+    **suma** palabras clave a una existente; nunca reemplaza lo anterior.
+  - `/alert-role remove rol:@junior keywords:trainee` quita solo esas palabras.
+  - `/alert-role clear rol:@junior` elimina la regla completa.
+  - `/alert-role list` muestra cada `@rol` con sus palabras clave y el canal
+    destino. Si no hay canal propio, indica que se enviará en el canal actual
+    (`<#canal>`) y cómo cambiarlo con `/alert-role channel`.
+  - `/alert-role channel canal:#avisos-roles` define un canal dedicado; si se
+    omite `canal`, vuelve a usar el canal normal de avisos.
+
+  El límite es de **10 roles por servidor** y **10 palabras clave por rol**. El
+  aviso normal sigue llegando como siempre: si varios roles coinciden, se
+  mencionan todos en un solo mensaje por canal destino, con texto adicional y
+  menciones reales. No se repite el mismo aviso en otro canal. Si el rol
+  configurado deja de existir, la regla se marca automáticamente como no
+  disponible y deja de enviar avisos hasta que se corrija. Ejemplos: `@junior`
+  con `junior, jr, trainee` (por nivel) y `@GoDevs` con `go, golang, backend go`
+  (por tecnología/cargo).
 
 Con la Zona Experimental activada, el título de la tarjeta no es un enlace y la
 descripción termina solo en `…`: la URL de la oferta está dentro del botón

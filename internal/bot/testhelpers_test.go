@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strings"
 	"testing"
@@ -370,6 +371,62 @@ func (s *fakeStore) GetDebugReports(
 	return s.experimentalStore().GetDebugReports(ctx, guildID, source, limit, offset)
 }
 
+func (s *fakeStore) GetRoleAlerts(ctx context.Context, guildID int64) ([]store.RoleAlert, error) {
+	return s.experimentalStore().GetRoleAlerts(ctx, guildID)
+}
+
+func (s *fakeStore) CountRoleAlerts(ctx context.Context, guildID int64) (int64, error) {
+	return s.experimentalStore().CountRoleAlerts(ctx, guildID)
+}
+
+func (s *fakeStore) GetRoleAlertChannel(ctx context.Context, guildID int64) (*int64, error) {
+	return s.experimentalStore().GetRoleAlertChannel(ctx, guildID)
+}
+
+func (s *fakeStore) SetRoleAlertChannel(ctx context.Context, guildID int64, channelID *int64) error {
+	return s.experimentalStore().SetRoleAlertChannel(ctx, guildID, channelID)
+}
+
+func (s *fakeStore) EnsureRoleAlert(ctx context.Context, guildID, roleID int64) error {
+	return s.experimentalStore().EnsureRoleAlert(ctx, guildID, roleID)
+}
+
+func (s *fakeStore) AddRoleAlertKeywords(
+	ctx context.Context, guildID, roleID int64, keywords []string,
+) ([]string, error) {
+	return s.experimentalStore().AddRoleAlertKeywords(ctx, guildID, roleID, keywords)
+}
+
+func (s *fakeStore) RemoveRoleAlertKeywords(
+	ctx context.Context, guildID, roleID int64, keywords []string,
+) ([]string, error) {
+	return s.experimentalStore().RemoveRoleAlertKeywords(ctx, guildID, roleID, keywords)
+}
+
+func (s *fakeStore) RemoveRoleAlert(ctx context.Context, guildID, roleID int64) (bool, error) {
+	return s.experimentalStore().RemoveRoleAlert(ctx, guildID, roleID)
+}
+
+func (s *fakeStore) DeactivateRoleAlert(ctx context.Context, guildID, roleID int64) error {
+	return s.experimentalStore().DeactivateRoleAlert(ctx, guildID, roleID)
+}
+
+type fakeRoleResolver struct {
+	roles map[int64]bool
+	err   error
+	calls []int64
+}
+
+func (r *fakeRoleResolver) RoleExists(
+	_ context.Context, _ int64, roleID int64,
+) (bool, error) {
+	r.calls = append(r.calls, roleID)
+	if r.err != nil {
+		return false, r.err
+	}
+	return r.roles[roleID], nil
+}
+
 type fakeExperimentalStore struct {
 	enabled        map[int64]bool
 	tracked        map[string]store.TrackedJob
@@ -384,6 +441,8 @@ type fakeExperimentalStore struct {
 	debugReports   []store.DebugReport
 	debugCount     int64
 	hasDebugCount  bool
+	roleAlerts     map[int64][]store.RoleAlert
+	roleChannels   map[int64]*int64
 	err            error
 }
 
@@ -565,6 +624,180 @@ func (s *fakeExperimentalStore) GetDebugReports(
 		end = len(rows)
 	}
 	return append([]store.DebugReport(nil), rows[offset:end]...), nil
+}
+
+func (s *fakeExperimentalStore) GetRoleAlerts(
+	_ context.Context, guildID int64,
+) ([]store.RoleAlert, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	rows := s.roleAlerts[guildID]
+	result := make([]store.RoleAlert, 0, len(rows))
+	for _, row := range rows {
+		result = append(result, store.RoleAlert{
+			RoleID:   row.RoleID,
+			Active:   row.Active,
+			Keywords: append([]string(nil), row.Keywords...),
+		})
+	}
+	return result, nil
+}
+
+func (s *fakeExperimentalStore) CountRoleAlerts(
+	ctx context.Context, guildID int64,
+) (int64, error) {
+	rows, err := s.GetRoleAlerts(ctx, guildID)
+	return int64(len(rows)), err
+}
+
+func (s *fakeExperimentalStore) GetRoleAlertChannel(
+	_ context.Context, guildID int64,
+) (*int64, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	channel := s.roleChannels[guildID]
+	if channel == nil {
+		return nil, nil
+	}
+	value := *channel
+	return &value, nil
+}
+
+func (s *fakeExperimentalStore) SetRoleAlertChannel(
+	_ context.Context, guildID int64, channelID *int64,
+) error {
+	if s.err != nil {
+		return s.err
+	}
+	if s.roleChannels == nil {
+		s.roleChannels = make(map[int64]*int64)
+	}
+	if channelID == nil {
+		delete(s.roleChannels, guildID)
+		return nil
+	}
+	value := *channelID
+	s.roleChannels[guildID] = &value
+	return nil
+}
+
+func (s *fakeExperimentalStore) EnsureRoleAlert(
+	_ context.Context, guildID, roleID int64,
+) error {
+	if s.err != nil {
+		return s.err
+	}
+	if s.roleAlerts == nil {
+		s.roleAlerts = make(map[int64][]store.RoleAlert)
+	}
+	rows := s.roleAlerts[guildID]
+	for index := range rows {
+		if rows[index].RoleID == roleID {
+			rows[index].Active = true
+			s.roleAlerts[guildID] = rows
+			return nil
+		}
+	}
+	rows = append(rows, store.RoleAlert{RoleID: roleID, Active: true, Keywords: []string{}})
+	s.roleAlerts[guildID] = rows
+	return nil
+}
+
+func (s *fakeExperimentalStore) AddRoleAlertKeywords(
+	_ context.Context, guildID, roleID int64, keywords []string,
+) ([]string, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	rows := s.roleAlerts[guildID]
+	added := make([]string, 0, len(keywords))
+	for index := range rows {
+		if rows[index].RoleID != roleID {
+			continue
+		}
+		known := make(map[string]struct{}, len(rows[index].Keywords))
+		for _, keyword := range rows[index].Keywords {
+			known[strings.ToLower(keyword)] = struct{}{}
+		}
+		for _, keyword := range keywords {
+			normalized := strings.ToLower(keyword)
+			if _, ok := known[normalized]; ok {
+				continue
+			}
+			known[normalized] = struct{}{}
+			rows[index].Keywords = append(rows[index].Keywords, normalized)
+			added = append(added, normalized)
+		}
+		s.roleAlerts[guildID] = rows
+		return added, nil
+	}
+	return nil, errors.New("role alert is not configured")
+}
+
+func (s *fakeExperimentalStore) RemoveRoleAlertKeywords(
+	_ context.Context, guildID, roleID int64, keywords []string,
+) ([]string, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	rows := s.roleAlerts[guildID]
+	remove := make(map[string]struct{}, len(keywords))
+	for _, keyword := range keywords {
+		remove[strings.ToLower(keyword)] = struct{}{}
+	}
+	removed := make([]string, 0, len(keywords))
+	for index := range rows {
+		if rows[index].RoleID != roleID {
+			continue
+		}
+		kept := make([]string, 0, len(rows[index].Keywords))
+		for _, keyword := range rows[index].Keywords {
+			if _, ok := remove[strings.ToLower(keyword)]; ok {
+				removed = append(removed, keyword)
+				continue
+			}
+			kept = append(kept, keyword)
+		}
+		rows[index].Keywords = kept
+		s.roleAlerts[guildID] = rows
+		return removed, nil
+	}
+	return nil, errors.New("role alert is not configured")
+}
+
+func (s *fakeExperimentalStore) RemoveRoleAlert(
+	_ context.Context, guildID, roleID int64,
+) (bool, error) {
+	if s.err != nil {
+		return false, s.err
+	}
+	rows := s.roleAlerts[guildID]
+	for index, row := range rows {
+		if row.RoleID == roleID {
+			s.roleAlerts[guildID] = append(rows[:index], rows[index+1:]...)
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *fakeExperimentalStore) DeactivateRoleAlert(
+	_ context.Context, guildID, roleID int64,
+) error {
+	if s.err != nil {
+		return s.err
+	}
+	rows := s.roleAlerts[guildID]
+	for index := range rows {
+		if rows[index].RoleID == roleID {
+			rows[index].Active = false
+			s.roleAlerts[guildID] = rows
+			return nil
+		}
+	}
+	return nil
 }
 
 func (s *fakeExperimentalStore) clickedAt() string {

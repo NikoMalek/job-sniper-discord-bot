@@ -511,7 +511,7 @@ func TestSyncExperimentalCommandsUsesGuildScope(t *testing.T) {
 	for _, command := range registrar.commands {
 		names = append(names, command.Name)
 	}
-	want := []string{"snipers", "applications", "debug"}
+	want := []string{"snipers", "applications", "debug", "alert-role"}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("commands = %v, want %v", names, want)
 	}
@@ -529,7 +529,7 @@ func TestSyncEnabledExperimentalGuildsRunsOnce(t *testing.T) {
 	client.experimentalStore = st
 	_ = st.SetExperimentalEnabled(context.Background(), 10, true)
 	client.syncEnabledExperimentalGuilds(context.Background())
-	if registrar.calls != 1 || registrar.guildID != "10" || len(registrar.commands) != 3 {
+	if registrar.calls != 1 || registrar.guildID != "10" || len(registrar.commands) != 4 {
 		t.Fatalf("registrar state = %d calls, guild %q, %d commands", registrar.calls, registrar.guildID, len(registrar.commands))
 	}
 	client.syncEnabledExperimentalGuilds(context.Background())

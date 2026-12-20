@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/NikoMalek/job-sniper-discord-bot/internal/hiddenlink"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/languages"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/locations"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/scrapers"
@@ -33,6 +34,8 @@ const (
 var (
 	rankMedals         = []string{"🥇", "🥈", "🥉"}
 	experimentalAction = map[string]bool{"activar": true, "desactivar": true}
+
+	companyPattern = regexp.MustCompile(`\*\*Empresa\*\*\n([^\n]+)`)
 
 	markdownURLPattern = regexp.MustCompile("(?m)(?P<url><[^: >]+:/[^ >]+>|(?:https?|steam)://[^\\s<]+[^<.,:;\"'\\]\\s])|(?P<markdown>[_~|*`]|^>(?:>>)?\\s|\\[.+\\]\\(.+\\)|^#{1,3}|^\\s*-)")
 	timestampLayouts   = []string{
@@ -72,6 +75,19 @@ type ExperimentalStore interface {
 	GetDebugReports(
 		ctx context.Context, guildID int64, source *string, limit, offset int,
 	) ([]store.DebugReport, error)
+	GetRoleAlerts(ctx context.Context, guildID int64) ([]store.RoleAlert, error)
+	CountRoleAlerts(ctx context.Context, guildID int64) (int64, error)
+	GetRoleAlertChannel(ctx context.Context, guildID int64) (*int64, error)
+	SetRoleAlertChannel(ctx context.Context, guildID int64, channelID *int64) error
+	EnsureRoleAlert(ctx context.Context, guildID, roleID int64) error
+	AddRoleAlertKeywords(
+		ctx context.Context, guildID, roleID int64, keywords []string,
+	) ([]string, error)
+	RemoveRoleAlertKeywords(
+		ctx context.Context, guildID, roleID int64, keywords []string,
+	) ([]string, error)
+	RemoveRoleAlert(ctx context.Context, guildID, roleID int64) (bool, error)
+	DeactivateRoleAlert(ctx context.Context, guildID, roleID int64) error
 }
 
 // CommandResult is a Discord-facing interaction outcome. At most one of Respond
@@ -92,6 +108,7 @@ type ExperimentalOptions struct {
 	Registry           PortalRegistry
 	ParseLocationOrNil func(string) (*locations.LocationIntent, error)
 	Messages           InteractionSender
+	Roles              RoleResolver
 	Sync               func(context.Context, int64, bool) error
 	Now                func() time.Time
 	AfterFunc          func(time.Duration, func())
@@ -131,6 +148,7 @@ type Experimental struct {
 	registry  PortalRegistry
 	parse     func(string) (*locations.LocationIntent, error)
 	messages  InteractionSender
+	roles     RoleResolver
 	sync      func(context.Context, int64, bool) error
 	now       func() time.Time
 	after     func(time.Duration, func())
@@ -167,6 +185,7 @@ func NewExperimental(options ExperimentalOptions) (*Experimental, error) {
 		registry:  registry,
 		parse:     parse,
 		messages:  options.Messages,
+		roles:     options.Roles,
 		sync:      options.Sync,
 		now:       now,
 		after:     after,
@@ -207,12 +226,31 @@ func ExperimentalGuildCommandDefinitions() []*discordgo.ApplicationCommand {
 			},
 		),
 		adminCommand("debug", "Muestra las observaciones dejadas al registrar postulaciones.", source),
+		adminCommand(
+			"alert-role",
+			"Configura avisos por rol: menciona al rol cuando una vacante coincide con sus palabras clave.",
+			subCommand("add", "Agrega palabras clave a un rol (o crea su regla).",
+				roleOption("rol", "Rol que recibirá el aviso."),
+				stringOption("keywords", "Palabras clave separadas por comas.", true),
+			),
+			subCommand("remove", "Quita palabras clave de un rol.",
+				roleOption("rol", "Rol del que quieres quitar palabras clave."),
+				autocompleteOption("keywords", "Palabras clave separadas por comas."),
+			),
+			subCommand("clear", "Elimina la regla completa de un rol.",
+				roleOption("rol", "Rol cuya regla quieres eliminar."),
+			),
+			subCommand("list", "Muestra las reglas, sus palabras clave y el canal destino."),
+			subCommand("channel", "Elige el canal de los avisos por rol; sin canal usa el de avisos normal.",
+				channelOption("canal", "Canal para los avisos por rol (omítelo para volver al canal normal).", false),
+			),
+		),
 	}
 }
 
 func isExperimentalCommand(name string) bool {
 	switch name {
-	case "experimental", "snipers", "applications", "debug":
+	case "experimental", "snipers", "applications", "debug", "alert-role":
 		return true
 	default:
 		return false
@@ -241,6 +279,8 @@ func (e *Experimental) Command(
 		return e.applications(ctx, interaction, guildID, language, data)
 	case "debug":
 		return e.debug(ctx, guildID, language, optionString(data, "source"))
+	case "alert-role":
+		return e.alertRole(ctx, interaction, guildID, language, data)
 	default:
 		return nil, fmt.Errorf("unknown experimental command %q", data.Name)
 	}
@@ -272,6 +312,8 @@ func (e *Experimental) Autocomplete(
 			}
 		}
 		return choices
+	case "alert-role":
+		return e.alertRoleAutocomplete(ctx, interaction, data, current)
 	case "debug":
 		guildID := parseSnowflake(interaction.GuildID)
 		config, err := e.store.GetGuildConfig(ctx, guildID)
@@ -293,6 +335,48 @@ func (e *Experimental) Autocomplete(
 	default:
 		return []Choice{}
 	}
+}
+
+func (e *Experimental) alertRoleAutocomplete(
+	ctx context.Context,
+	interaction *discordgo.Interaction,
+	data discordgo.ApplicationCommandInteractionData,
+	current string,
+) []Choice {
+	remove := topLevelOption(data, "remove")
+	if remove == nil {
+		return []Choice{}
+	}
+	roleID := parseSnowflake(optionStringValue(remove.GetOption("rol")))
+	if roleID == 0 {
+		return []Choice{}
+	}
+	alerts, err := e.store.GetRoleAlerts(ctx, parseSnowflake(interaction.GuildID))
+	if err != nil {
+		slog.Warn("Could not read role alerts for autocomplete", "error", err)
+		return []Choice{}
+	}
+	var keywords []string
+	for _, alert := range alerts {
+		if alert.RoleID == roleID {
+			keywords = alert.Keywords
+			break
+		}
+	}
+	needle := strings.ToLower(strings.TrimSpace(current))
+	if comma := strings.LastIndex(needle, ","); comma >= 0 {
+		needle = strings.TrimSpace(needle[comma+1:])
+	}
+	choices := make([]Choice, 0, len(keywords))
+	for _, keyword := range keywords {
+		if strings.Contains(strings.ToLower(keyword), needle) {
+			choices = append(choices, Choice{Name: keyword, Value: keyword})
+		}
+		if len(choices) == 25 {
+			break
+		}
+	}
+	return choices
 }
 
 // ErrorResult maps an experimental command error to its localized user text.
@@ -541,6 +625,345 @@ func (e *Experimental) debug(
 	return result, nil
 }
 
+func (e *Experimental) alertRole(
+	ctx context.Context,
+	interaction *discordgo.Interaction,
+	guildID int64,
+	language string,
+	data discordgo.ApplicationCommandInteractionData,
+) (*CommandResult, error) {
+	switch {
+	case data.GetOption("add") != nil:
+		return e.alertRoleAdd(ctx, guildID, data, data.GetOption("add"))
+	case data.GetOption("remove") != nil:
+		return e.alertRoleRemove(ctx, guildID, data.GetOption("remove"))
+	case data.GetOption("clear") != nil:
+		return e.alertRoleClear(ctx, guildID, data.GetOption("clear"))
+	case data.GetOption("list") != nil:
+		return e.alertRoleList(ctx, guildID)
+	case data.GetOption("channel") != nil:
+		return e.alertRoleChannel(ctx, guildID, data.GetOption("channel"))
+	default:
+		return contentResult(
+			"Usa `/alert-role add`, `remove`, `clear`, `list` o `channel`.", true,
+		), nil
+	}
+}
+
+func (e *Experimental) alertRoleAdd(
+	ctx context.Context,
+	guildID int64,
+	data discordgo.ApplicationCommandInteractionData,
+	option *discordgo.ApplicationCommandInteractionDataOption,
+) (*CommandResult, error) {
+	roleID := parseSnowflake(optionStringValue(option.GetOption("rol")))
+	if roleID == 0 || roleID == guildID {
+		return contentResult("Debes elegir un rol válido (no @everyone).", true), nil
+	}
+	keywords, err := roleAlertKeywords(optionStringValue(option.GetOption("keywords")))
+	if err != nil {
+		return contentResult(err.Error(), true), nil
+	}
+	alerts, err := e.store.GetRoleAlerts(ctx, guildID)
+	if err != nil {
+		return nil, fmt.Errorf("read role alerts: %w", err)
+	}
+	var existing *store.RoleAlert
+	for index := range alerts {
+		if alerts[index].RoleID == roleID {
+			existing = &alerts[index]
+			break
+		}
+	}
+	if existing == nil && len(alerts) >= store.MaxRoleAlertsPerGuild {
+		return contentResult(fmt.Sprintf(
+			"Máximo %d roles por servidor. Quita uno con `/alert-role clear rol:@rol` antes de agregar otro.",
+			store.MaxRoleAlertsPerGuild,
+		), true), nil
+	}
+
+	mention := roleMention(roleID)
+	available, err := e.roleAvailable(ctx, guildID, roleID, &data)
+	if err != nil {
+		return nil, err
+	}
+	if !available {
+		if err := e.store.DeactivateRoleAlert(ctx, guildID, roleID); err != nil {
+			return nil, fmt.Errorf("deactivate missing role alert: %w", err)
+		}
+		return contentResult(mention+" ya no existe en este servidor; revisa el rol antes de configurarlo.", true), nil
+	}
+
+	pending := make([]string, 0, len(keywords))
+	if existing != nil {
+		known := make(map[string]struct{}, len(existing.Keywords))
+		for _, keyword := range existing.Keywords {
+			known[strings.ToLower(keyword)] = struct{}{}
+		}
+		for _, keyword := range keywords {
+			if _, ok := known[strings.ToLower(keyword)]; ok {
+				continue
+			}
+			pending = append(pending, keyword)
+		}
+		if len(existing.Keywords)+len(pending) > store.MaxRoleAlertKeywords {
+			return contentResult(fmt.Sprintf(
+				"Máximo %d palabras clave por rol. %s ya tiene %d; puedes agregar %d más.",
+				store.MaxRoleAlertKeywords, mention, len(existing.Keywords),
+				store.MaxRoleAlertKeywords-len(existing.Keywords),
+			), true), nil
+		}
+	} else {
+		pending = keywords
+		if len(pending) > store.MaxRoleAlertKeywords {
+			return contentResult(fmt.Sprintf(
+				"Máximo %d palabras clave por rol.", store.MaxRoleAlertKeywords,
+			), true), nil
+		}
+	}
+
+	if err := e.store.EnsureRoleAlert(ctx, guildID, roleID); err != nil {
+		return nil, fmt.Errorf("ensure role alert: %w", err)
+	}
+	added, err := e.store.AddRoleAlertKeywords(ctx, guildID, roleID, pending)
+	if err != nil {
+		return nil, fmt.Errorf("add role alert keywords: %w", err)
+	}
+	if len(added) == 0 {
+		return contentResult("Esas palabras clave ya estaban configuradas para "+mention+".", true), nil
+	}
+	if existing == nil {
+		return contentResult(fmt.Sprintf(
+			"Regla creada para %s con: **%s**.", mention, strings.Join(added, ", "),
+		), true), nil
+	}
+	return contentResult(fmt.Sprintf(
+		"Palabras clave agregadas a %s: **%s**.", mention, strings.Join(added, ", "),
+	), true), nil
+}
+
+func (e *Experimental) alertRoleRemove(
+	ctx context.Context,
+	guildID int64,
+	option *discordgo.ApplicationCommandInteractionDataOption,
+) (*CommandResult, error) {
+	roleID := parseSnowflake(optionStringValue(option.GetOption("rol")))
+	keywords, err := roleAlertKeywords(optionStringValue(option.GetOption("keywords")))
+	if err != nil {
+		return contentResult(err.Error(), true), nil
+	}
+	alerts, err := e.store.GetRoleAlerts(ctx, guildID)
+	if err != nil {
+		return nil, fmt.Errorf("read role alerts: %w", err)
+	}
+	found := false
+	for _, alert := range alerts {
+		if alert.RoleID == roleID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return contentResult("No hay regla configurada para "+roleMention(roleID)+".", true), nil
+	}
+	removed, err := e.store.RemoveRoleAlertKeywords(ctx, guildID, roleID, keywords)
+	if err != nil {
+		return nil, fmt.Errorf("remove role alert keywords: %w", err)
+	}
+	mention := roleMention(roleID)
+	if len(removed) == 0 {
+		return contentResult("No encontré esas palabras clave en "+mention+".", true), nil
+	}
+	return contentResult(fmt.Sprintf(
+		"Palabras clave eliminadas de %s: **%s**.", mention, strings.Join(removed, ", "),
+	), true), nil
+}
+
+func (e *Experimental) alertRoleClear(
+	ctx context.Context,
+	guildID int64,
+	option *discordgo.ApplicationCommandInteractionDataOption,
+) (*CommandResult, error) {
+	roleID := parseSnowflake(optionStringValue(option.GetOption("rol")))
+	removed, err := e.store.RemoveRoleAlert(ctx, guildID, roleID)
+	if err != nil {
+		return nil, fmt.Errorf("remove role alert: %w", err)
+	}
+	if !removed {
+		return contentResult("No había regla configurada para "+roleMention(roleID)+".", true), nil
+	}
+	return contentResult("Regla eliminada para "+roleMention(roleID)+".", true), nil
+}
+
+func (e *Experimental) alertRoleList(
+	ctx context.Context, guildID int64,
+) (*CommandResult, error) {
+	alerts, err := e.store.GetRoleAlerts(ctx, guildID)
+	if err != nil {
+		return nil, fmt.Errorf("read role alerts: %w", err)
+	}
+	dedicated, err := e.store.GetRoleAlertChannel(ctx, guildID)
+	if err != nil {
+		return nil, fmt.Errorf("read role alert channel: %w", err)
+	}
+	config, err := e.store.GetGuildConfig(ctx, guildID)
+	if err != nil {
+		return nil, fmt.Errorf("read guild config: %w", err)
+	}
+
+	channelLine := ""
+	switch {
+	case dedicated != nil:
+		channelLine = fmt.Sprintf("Canal: <#%d>", *dedicated)
+	case config.ChannelID != nil:
+		channelLine = fmt.Sprintf(
+			"Canal: <#%d> (el de avisos normal). Para cambiarlo usa `/alert-role channel canal:#...`.",
+			*config.ChannelID,
+		)
+	default:
+		channelLine = "Canal: el de avisos normal (aún no configurado). Para cambiarlo usa `/alert-role channel canal:#...`."
+	}
+
+	lines := make([]string, 0, len(alerts))
+	for _, alert := range alerts {
+		available, checkErr := e.roleAvailable(ctx, guildID, alert.RoleID, nil)
+		if checkErr != nil {
+			return nil, checkErr
+		}
+		if !available && alert.Active {
+			if err := e.store.DeactivateRoleAlert(ctx, guildID, alert.RoleID); err != nil {
+				return nil, fmt.Errorf("deactivate missing role alert: %w", err)
+			}
+			alert.Active = false
+		}
+		keywords := strings.Join(alert.Keywords, ", ")
+		if keywords == "" {
+			keywords = "sin palabras clave"
+		}
+		line := fmt.Sprintf("%s → **%s**", roleMention(alert.RoleID), escapeMarkdown(keywords))
+		if !alert.Active {
+			line += " · rol no disponible"
+		}
+		lines = append(lines, line)
+	}
+	description := channelLine
+	if len(lines) == 0 {
+		description += "\n\nNo hay reglas configuradas. Usa `/alert-role add rol:@rol keywords:palabra, otra`."
+	} else {
+		description += "\n\n" + strings.Join(lines, "\n")
+	}
+	embed := &discordgo.MessageEmbed{
+		Title:       "Avisos por rol",
+		Description: description,
+		Color:       experimentalColor,
+		Footer:      &discordgo.MessageEmbedFooter{Text: "Zona Experimental · Job Sniper"},
+	}
+	return messageResult(embed, true, nil), nil
+}
+
+func (e *Experimental) alertRoleChannel(
+	ctx context.Context,
+	guildID int64,
+	option *discordgo.ApplicationCommandInteractionDataOption,
+) (*CommandResult, error) {
+	channelID := parseSnowflake(optionStringValue(option.GetOption("canal")))
+	if channelID == 0 {
+		if err := e.store.SetRoleAlertChannel(ctx, guildID, nil); err != nil {
+			return nil, fmt.Errorf("reset role alert channel: %w", err)
+		}
+		return contentResult("Los avisos por rol volverán al canal de avisos normal.", true), nil
+	}
+	if err := e.store.SetRoleAlertChannel(ctx, guildID, &channelID); err != nil {
+		return nil, fmt.Errorf("set role alert channel: %w", err)
+	}
+	return contentResult(fmt.Sprintf("Los avisos por rol se enviarán en <#%d>.", channelID), true), nil
+}
+
+func (e *Experimental) roleAvailable(
+	ctx context.Context,
+	guildID, roleID int64,
+	data *discordgo.ApplicationCommandInteractionData,
+) (bool, error) {
+	if roleID == 0 || roleID == guildID {
+		return false, nil
+	}
+	if e.roles != nil {
+		exists, err := e.roles.RoleExists(ctx, guildID, roleID)
+		if err != nil {
+			slog.Warn("Could not resolve Discord role", "role_id", roleID, "error", err)
+		} else {
+			return exists, nil
+		}
+	}
+	if data == nil || data.Resolved == nil {
+		// Without a resolver there is nothing to check; leave the rule alone.
+		return true, nil
+	}
+	return data.Resolved.Roles[strconv.FormatInt(roleID, 10)] != nil, nil
+}
+
+func roleAlertKeywords(value string) ([]string, error) {
+	result := make([]string, 0)
+	seen := make(map[string]struct{})
+	for _, part := range strings.Split(value, ",") {
+		keyword := truncateText(part, "", 200)
+		if keyword == "" {
+			continue
+		}
+		normalized := strings.ToLower(keyword)
+		if _, ok := seen[normalized]; ok {
+			continue
+		}
+		seen[normalized] = struct{}{}
+		result = append(result, keyword)
+	}
+	if len(result) == 0 {
+		return nil, errors.New("Debes indicar al menos una palabra clave.")
+	}
+	return result, nil
+}
+
+func roleMention(roleID int64) string {
+	return "<@&" + strconv.FormatInt(roleID, 10) + ">"
+}
+
+// trackedFromMessage rebuilds the tracking metadata from the alert message
+// when its token row has been purged.
+func trackedFromMessage(token string, guildID int64, message *discordgo.Message) *store.TrackedJob {
+	if message == nil || len(message.Embeds) == 0 {
+		return nil
+	}
+	embed := message.Embeds[0]
+	url, ok := hiddenlink.Decode(embed.Description)
+	if !ok {
+		return nil
+	}
+	tracked := &store.TrackedJob{
+		Token: token, GuildID: guildID, JobURL: url, JobTitle: embed.Title,
+		Source: "Portal de empleo",
+	}
+	if match := companyPattern.FindStringSubmatch(embed.Description); match != nil {
+		tracked.Company = strings.TrimSpace(match[1])
+	}
+	if embed.Footer != nil {
+		if source := sourceFromFooter(embed.Footer.Text); source != "" {
+			tracked.Source = source
+		}
+	}
+	return tracked
+}
+
+// "Fuente: LinkedIn • Publicada: ..." o "Fuentes: A, B • Publicada: ..."
+func sourceFromFooter(text string) string {
+	_, rest, ok := strings.Cut(text, ": ")
+	if !ok {
+		return ""
+	}
+	list, _, _ := strings.Cut(rest, " • ")
+	first, _, _ := strings.Cut(list, ", ")
+	return strings.TrimSpace(first)
+}
+
 func (e *Experimental) trackingButton(
 	ctx context.Context, interaction *discordgo.Interaction, token string,
 ) (*CommandResult, error) {
@@ -552,9 +975,16 @@ func (e *Experimental) trackingButton(
 	if err != nil {
 		return nil, err
 	}
-	tracked, err := e.store.GetTrackedJob(ctx, strings.TrimSpace(token))
+	token = strings.TrimSpace(token)
+	tracked, err := e.store.GetTrackedJob(ctx, token)
 	if err != nil {
 		return nil, fmt.Errorf("read tracked job: %w", err)
+	}
+	if tracked == nil {
+		tracked = trackedFromMessage(token, guildID, interaction.Message)
+		if tracked != nil {
+			slog.Info("Recovered tracked job from message", "guild_id", guildID)
+		}
 	}
 	if tracked == nil || tracked.GuildID != guildID {
 		return contentResult(trackingText("expired", language, nil), true), nil
