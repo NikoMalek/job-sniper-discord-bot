@@ -275,15 +275,17 @@ func MatchesOriginBlacklist(origin string, blacklisted []string) bool {
 	return false
 }
 
-// NormalizeOrigin folds case and accents, strips emojis and punctuation, and
-// collapses whitespace for origin blacklist storage and matching.
+// NormalizeOrigin folds case and accents, strips emojis and symbols without
+// splitting adjacent letters, treats whitespace and punctuation as separators,
+// and collapses whitespace for origin blacklist storage and matching.
 func NormalizeOrigin(value string) string {
 	folded := Normalize(value)
 	var builder strings.Builder
 	for _, r := range folded {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
 			builder.WriteRune(r)
-		} else {
+		case unicode.IsSpace(r) || unicode.IsPunct(r):
 			builder.WriteByte(' ')
 		}
 	}

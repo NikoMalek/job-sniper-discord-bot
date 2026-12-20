@@ -227,6 +227,9 @@ func TestMatchesOriginBlacklist(t *testing.T) {
 	}{
 		{origin: "🌐 WhatJobs", blacklist: []string{"whatjobs"}, want: true},
 		{origin: "🌐 WhatJobs", blacklist: []string{"🌐 WhatJobs"}, want: true},
+		{origin: "🌐 WhatJobs", blacklist: []string{"what🌐jobs"}, want: true},
+		{origin: "what👨‍👩‍👧‍👦jobs", blacklist: []string{"whatjobs"}, want: true},
+		{origin: "🌐WhatJobs", blacklist: []string{"whatjobs"}, want: true},
 		{origin: "🏢 Pandapé (ATS)", blacklist: []string{"pandape"}, want: true},
 		{origin: "💬 Reddit (Social)", blacklist: []string{"social"}, want: true},
 		{origin: "🏢 Greenhouse (ATS)", blacklist: []string{"ats"}, want: true},

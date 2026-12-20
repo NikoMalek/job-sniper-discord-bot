@@ -28,6 +28,8 @@ const PAUSE_HELP = "**Cobertura y pausa**\n" +
 	"**pausado (⏸️)** y se reactiva automáticamente cuando vuelvas a una " +
 	"ubicación compatible."
 
+const maxDiscordContentRunes = 2000
+
 // ErrPermissionDenied is returned when an interaction lacks manage_guild.
 var ErrPermissionDenied = errors.New("permission denied")
 
@@ -886,7 +888,7 @@ func (a *Admin) AddBlacklistOrigin(ctx context.Context, guildID int64, value str
 		}
 	}
 	if len(added) > 0 {
-		return textResponse(fmt.Sprintf("Orígenes ignorados agregados: **%s**.", strings.Join(added, ", "))), nil
+		return textResponse(formatTermsResponse("Orígenes ignorados agregados", added)), nil
 	}
 	return textResponse("Todos esos orígenes ya estaban en la lista de exclusión."), nil
 }
@@ -917,7 +919,7 @@ func (a *Admin) RemoveBlacklistOrigin(ctx context.Context, guildID int64, value 
 		}
 	}
 	if len(removed) > 0 {
-		return textResponse(fmt.Sprintf("Orígenes excluidos eliminados: **%s**.", strings.Join(removed, ", "))), nil
+		return textResponse(formatTermsResponse("Orígenes excluidos eliminados", removed)), nil
 	}
 	return textResponse("No encontré ninguno de esos orígenes en la lista de exclusión."), nil
 }
@@ -1246,7 +1248,104 @@ func (a *Admin) ListKeywords(ctx context.Context, guildID int64) (Response, erro
 	if len(warnings) > 0 {
 		parts = append(parts, strings.Join(warnings, "\n"), PAUSE_HELP)
 	}
-	return textResponse(strings.Join(parts, "\n")), nil
+	return textResponse(fitConfigSummary(parts, []configListSection{
+		{index: 4, label: "**Palabras clave:** ", items: config.Keywords, empty: "Ninguna"},
+		{index: 5, label: "**Palabras excluidas:** ", items: config.BlacklistedKeywords, empty: "Ninguna"},
+		{index: 6, label: "**Empresas ignoradas:** ", items: config.BlacklistedCompanies, empty: "Ninguna"},
+		{index: 7, label: "**Orígenes ignorados:** ", items: config.BlacklistedOrigins, empty: "Ninguno"},
+	})), nil
+}
+
+type configListSection struct {
+	index int
+	label string
+	items []string
+	empty string
+}
+
+func formatTermsResponse(prefix string, terms []string) string {
+	content := fmt.Sprintf("%s: **%s**.", prefix, strings.Join(terms, ", "))
+	if utf8.RuneCountInString(content) <= maxDiscordContentRunes {
+		return content
+	}
+	return fmt.Sprintf("%s: **%d**.", prefix, len(terms))
+}
+
+func fitConfigSummary(parts []string, sections []configListSection) string {
+	content := strings.Join(parts, "\n")
+	if utf8.RuneCountInString(content) <= maxDiscordContentRunes {
+		return content
+	}
+	// First compact only the origins section so existing guild configurations
+	// keep all other sections intact when origins alone push past 2000 runes.
+	if len(sections) > 0 {
+		last := sections[len(sections)-1]
+		otherRunes := utf8.RuneCountInString(content) - utf8.RuneCountInString(parts[last.index])
+		budget := maxDiscordContentRunes - otherRunes - utf8.RuneCountInString(last.label)
+		parts[last.index] = last.label + summarizeList(last.items, last.empty, budget)
+		content = strings.Join(parts, "\n")
+		if utf8.RuneCountInString(content) <= maxDiscordContentRunes {
+			return content
+		}
+	}
+	// If still over the limit, share the remaining budget across all list sections.
+	sectionSet := make(map[int]struct{}, len(sections))
+	labelsRunes := 0
+	for _, sec := range sections {
+		sectionSet[sec.index] = struct{}{}
+		labelsRunes += utf8.RuneCountInString(sec.label)
+	}
+	fixedRunes := len(parts) - 1 + labelsRunes
+	for i, part := range parts {
+		if _, isList := sectionSet[i]; !isList {
+			fixedRunes += utf8.RuneCountInString(part)
+		}
+	}
+	budgetPerSection := 0
+	if len(sections) > 0 && maxDiscordContentRunes > fixedRunes {
+		budgetPerSection = (maxDiscordContentRunes - fixedRunes) / len(sections)
+	}
+	for _, sec := range sections {
+		parts[sec.index] = sec.label + summarizeList(sec.items, sec.empty, budgetPerSection)
+	}
+	content = strings.Join(parts, "\n")
+	if utf8.RuneCountInString(content) <= maxDiscordContentRunes {
+		return content
+	}
+	return truncateRunes(content, maxDiscordContentRunes-1) + "…"
+}
+
+func summarizeList(items []string, empty string, maxRunes int) string {
+	if len(items) == 0 {
+		return empty
+	}
+	full := strings.Join(items, ", ")
+	if utf8.RuneCountInString(full) <= maxRunes {
+		return full
+	}
+	shown := make([]string, 0, len(items))
+	used := 0
+	for i, item := range items {
+		remaining := len(items) - i - 1
+		sep := 0
+		if len(shown) > 0 {
+			sep = 2
+		}
+		suffix := ""
+		if remaining > 0 {
+			suffix = fmt.Sprintf(" … (+%d más)", remaining)
+		}
+		itemLen := utf8.RuneCountInString(item)
+		if used+sep+itemLen+utf8.RuneCountInString(suffix) > maxRunes {
+			break
+		}
+		shown = append(shown, item)
+		used += sep + itemLen
+	}
+	if len(shown) == 0 {
+		return fmt.Sprintf("(%d en total)", len(items))
+	}
+	return fmt.Sprintf("%s … (+%d más)", strings.Join(shown, ", "), len(items)-len(shown))
 }
 
 // Status reports the bot state and the guild's portal health.

@@ -138,21 +138,12 @@ func (m *Monitor) deliver(
 		}
 		scrapedBySource[record.Source]++
 	}
-	var counters deliveryCounters
 	records := make([]job.Job, 0, len(order))
 	for _, key := range order {
-		record := unique[key]
-		if matching.MatchesOriginBlacklist(record.Origin, config.BlacklistedOrigins) {
-			counters.blacklistOriginSkips++
-			m.log.Info(fmt.Sprintf(
-				"Skipping blacklisted origin %s for job %s:%s in guild %d",
-				repr(record.Origin), record.Source, record.ID, config.GuildID,
-			))
-			continue
-		}
-		records = append(records, record)
+		records = append(records, unique[key])
 	}
 	groups := dedupe.GroupJobs(records)
+	var counters deliveryCounters
 	sentBySource := make(map[string]int)
 	sentOrder := make([]string, 0)
 
@@ -161,13 +152,6 @@ func (m *Monitor) deliver(
 			return err
 		}
 		label := groupLabel(group)
-		if len(group) > 1 {
-			counters.duplicateGroups++
-			counters.groupedJobs += len(group)
-			m.log.Info(fmt.Sprintf(
-				"Duplicate group detected for guild %d: %s", config.GuildID, label,
-			))
-		}
 		if company, blocked := blockedCompany(group, config.BlacklistedCompanies); blocked {
 			counters.blacklistSkips += len(group)
 			m.log.Info(fmt.Sprintf(
@@ -184,25 +168,51 @@ func (m *Monitor) deliver(
 			))
 			continue
 		}
-		if !anyMatchesLanguage(m.matcher, group, config.Languages) {
-			counters.languageSkips += len(group)
+		allowed := group
+		if len(config.BlacklistedOrigins) > 0 {
+			allowed = make([]job.Job, 0, len(group))
+			for _, record := range group {
+				if matching.MatchesOriginBlacklist(record.Origin, config.BlacklistedOrigins) {
+					counters.blacklistOriginSkips++
+					m.log.Info(fmt.Sprintf(
+						"Skipping blacklisted origin %s for job %s:%s in guild %d",
+						repr(record.Origin), record.Source, record.ID, config.GuildID,
+					))
+					continue
+				}
+				allowed = append(allowed, record)
+			}
+			if len(allowed) == 0 {
+				continue
+			}
+		}
+		label = groupLabel(allowed)
+		if len(allowed) > 1 {
+			counters.duplicateGroups++
+			counters.groupedJobs += len(allowed)
+			m.log.Info(fmt.Sprintf(
+				"Duplicate group detected for guild %d: %s", config.GuildID, label,
+			))
+		}
+		if !anyMatchesLanguage(m.matcher, allowed, config.Languages) {
+			counters.languageSkips += len(allowed)
 			m.log.Info(fmt.Sprintf(
 				"Skipping language-mismatched job group [%s] (%s) for guild %d",
-				label, repr(group[0].Title), config.GuildID,
+				label, repr(allowed[0].Title), config.GuildID,
 			))
 			continue
 		}
-		if !anyMatchesKeyword(m.matcher, group, config.Keywords) {
-			counters.keywordSkips += len(group)
+		if !anyMatchesKeyword(m.matcher, allowed, config.Keywords) {
+			counters.keywordSkips += len(allowed)
 			m.log.Info(fmt.Sprintf(
 				"Skipping non-matching job group [%s] (%s) for guild %d",
-				label, repr(group[0].Title), config.GuildID,
+				label, repr(allowed[0].Title), config.GuildID,
 			))
 			continue
 		}
 
-		fresh := make([]job.Job, 0, len(group))
-		for _, record := range group {
+		fresh := make([]job.Job, 0, len(allowed))
+		for _, record := range allowed {
 			inserted, err := m.store.MarkNotified(
 				ctx, config.GuildID, record.ID, record.Source,
 			)
