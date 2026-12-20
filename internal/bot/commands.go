@@ -26,7 +26,7 @@ func PortalChoices(registry PortalRegistry) []Choice {
 		registry = scrapers.DefaultRegistry()
 	}
 	choices := make([]Choice, 0)
-	for _, slug := range orderedPortalSlugs(registry, defaultPortalOrder()) {
+	for _, slug := range orderedPortalSlugs(registry, registry.OrderedSlugs()) {
 		scraper := registry.Get(slug)
 		if scraper == nil {
 			continue
@@ -182,6 +182,16 @@ func AdminCommandDefinitions(portals []Choice) []*discordgo.ApplicationCommand {
 			"remove-blacklist-keyword",
 			"Deja de ignorar vacantes con una palabra clave excluida.",
 			autocompleteOption("keyword", "Palabra o palabras separadas por comas que quieres quitar de la exclusión."),
+		),
+		adminCommand(
+			"add-blacklist-origin",
+			"Ignora vacantes según su origen (ej. whatjobs, reddit, social).",
+			stringOption("origin", "Orígenes a excluir, separados por comas (ej. whatjobs, reddit, social).", true),
+		),
+		adminCommand(
+			"remove-blacklist-origin",
+			"Deja de ignorar vacantes de un origen excluido.",
+			autocompleteOption("origin", "Origen u orígenes separados por comas que quieres quitar de la exclusión."),
 		),
 		adminCommand("help", "Muestra cómo configurar Job Sniper."),
 		adminCommand("add-language", "Configura idiomas permitidos para vacantes.", choiceOption("language", "Idioma que quieres activar.", languages)),

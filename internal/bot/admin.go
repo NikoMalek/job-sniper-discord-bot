@@ -28,6 +28,8 @@ const PAUSE_HELP = "**Cobertura y pausa**\n" +
 	"**pausado (⏸️)** y se reactiva automáticamente cuando vuelvas a una " +
 	"ubicación compatible."
 
+const maxDiscordContentRunes = 2000
+
 // ErrPermissionDenied is returned when an interaction lacks manage_guild.
 var ErrPermissionDenied = errors.New("permission denied")
 
@@ -75,6 +77,8 @@ type Store interface {
 	RemoveBlacklistedCompany(ctx context.Context, guildID int64, company string) (bool, error)
 	AddBlacklistedKeyword(ctx context.Context, guildID int64, keyword string) (bool, error)
 	RemoveBlacklistedKeyword(ctx context.Context, guildID int64, keyword string) (bool, error)
+	AddBlacklistedOrigin(ctx context.Context, guildID int64, origin string) (bool, error)
+	RemoveBlacklistedOrigin(ctx context.Context, guildID int64, origin string) (bool, error)
 	AddLanguage(ctx context.Context, guildID int64, language string) (bool, error)
 	RemoveLanguage(ctx context.Context, guildID int64, language string) (bool, error)
 	AddPortal(ctx context.Context, guildID int64, source string) (bool, error)
@@ -87,6 +91,7 @@ type Store interface {
 type PortalRegistry interface {
 	Get(slug string) scrapers.Scraper
 	Scrapers() map[string]scrapers.Scraper
+	OrderedSlugs() []string
 	PortalNames(slugs []string) []string
 }
 
@@ -164,9 +169,6 @@ func NewAdmin(ctx context.Context, options AdminOptions) (*Admin, error) {
 		countryByCode = catalog.CountryByCode
 	}
 	order := append([]string(nil), options.PortalOrder...)
-	if len(order) == 0 {
-		order = defaultPortalOrder()
-	}
 	maxLocations := options.MaxLocations
 	if maxLocations == 0 {
 		maxLocations = locations.MaxLocations
@@ -449,22 +451,11 @@ func (a *Admin) portalLabel(slug string) string {
 }
 
 func (a *Admin) orderedPortals() []string {
-	return orderedPortalSlugs(a.portals, a.portalOrder)
-}
-
-func defaultPortalOrder() []string {
-	return []string{
-		scrapers.LinkedInSlug,
-		scrapers.ChileTrabajosSlug,
-		scrapers.ComputrabajoSlug,
-		scrapers.FirstJobSlug,
-		scrapers.GetOnBoardSlug,
-		scrapers.TrabajandoSlug,
-		scrapers.FreehireSlug,
-		scrapers.BNESlug,
-		scrapers.LaborumSlug,
-		scrapers.EmpleosPublicosSlug,
+	order := a.portalOrder
+	if len(order) == 0 {
+		order = a.portals.OrderedSlugs()
 	}
+	return orderedPortalSlugs(a.portals, order)
 }
 
 func orderedPortalSlugs(registry PortalRegistry, order []string) []string {
@@ -880,6 +871,86 @@ func (a *Admin) RemoveBlacklistKeywordAutocomplete(ctx context.Context, guildID 
 	return limitChoices(choices), nil
 }
 
+// AddBlacklistOrigin excludes comma-separated upstream origins (such as
+// Freehire aggregators or social sources).
+func (a *Admin) AddBlacklistOrigin(ctx context.Context, guildID int64, value string) (Response, error) {
+	origins := make([]string, 0)
+	for _, part := range strings.Split(value, ",") {
+		normalized := strings.TrimSpace(truncateRunes(matching.NormalizeOrigin(part), 100))
+		if normalized == "" {
+			continue
+		}
+		origins = append(origins, normalized)
+	}
+	if len(origins) == 0 {
+		return textResponse("Debes indicar al menos un origen válido para excluir (ej. whatjobs, reddit, social)."), nil
+	}
+	added := make([]string, 0, len(origins))
+	for _, origin := range unique(origins) {
+		ok, err := a.store.AddBlacklistedOrigin(ctx, guildID, origin)
+		if err != nil {
+			return Response{}, fmt.Errorf("add blacklisted origin: %w", err)
+		}
+		if ok {
+			added = append(added, origin)
+		}
+	}
+	if len(added) > 0 {
+		return textResponse(formatTermsResponse("Orígenes ignorados agregados", added)), nil
+	}
+	return textResponse("Todos esos orígenes ya estaban en la lista de exclusión."), nil
+}
+
+// RemoveBlacklistOrigin removes comma-separated excluded origins.
+func (a *Admin) RemoveBlacklistOrigin(ctx context.Context, guildID int64, value string) (Response, error) {
+	origins := make([]string, 0)
+	for _, part := range strings.Split(value, ",") {
+		normalized := strings.TrimSpace(truncateRunes(matching.NormalizeOrigin(part), 100))
+		if normalized == "" {
+			normalized = trimWhiteSpace(part)
+		}
+		if normalized != "" {
+			origins = append(origins, normalized)
+		}
+	}
+	if len(origins) == 0 {
+		return textResponse("Debes indicar al menos un origen."), nil
+	}
+	removed := make([]string, 0, len(origins))
+	for _, origin := range unique(origins) {
+		ok, err := a.store.RemoveBlacklistedOrigin(ctx, guildID, origin)
+		if err != nil {
+			return Response{}, fmt.Errorf("remove blacklisted origin: %w", err)
+		}
+		if ok {
+			removed = append(removed, origin)
+		}
+	}
+	if len(removed) > 0 {
+		return textResponse(formatTermsResponse("Orígenes excluidos eliminados", removed)), nil
+	}
+	return textResponse("No encontré ninguno de esos orígenes en la lista de exclusión."), nil
+}
+
+// RemoveBlacklistOriginAutocomplete filters excluded origins by normalized text.
+func (a *Admin) RemoveBlacklistOriginAutocomplete(ctx context.Context, guildID int64, current string) ([]Choice, error) {
+	if guildID == 0 {
+		return []Choice{}, nil
+	}
+	config, err := a.store.GetGuildConfig(ctx, guildID)
+	if err != nil {
+		return nil, fmt.Errorf("read guild config: %w", err)
+	}
+	needle := matching.NormalizeOrigin(current)
+	choices := make([]Choice, 0)
+	for _, origin := range config.BlacklistedOrigins {
+		if needle == "" || strings.Contains(matching.NormalizeOrigin(origin), needle) {
+			choices = append(choices, Choice{Name: origin, Value: origin})
+		}
+	}
+	return limitChoices(choices), nil
+}
+
 // Help returns the full configuration guide embed.
 func (a *Admin) Help() Response {
 	return embedResponse(BuildHelpEmbed())
@@ -956,7 +1027,7 @@ func (a *Admin) AddPortalAutocomplete(ctx context.Context, guildID int64, curren
 	}
 	needle := strings.ToLower(strings.TrimSpace(current))
 	choices := make([]Choice, 0)
-	for _, slug := range orderedPortalSlugs(a.portals, a.portalOrder) {
+	for _, slug := range a.orderedPortals() {
 		if _, ok := active[slug]; ok {
 			continue
 		}
@@ -1193,6 +1264,10 @@ func (a *Admin) ListKeywords(ctx context.Context, guildID int64) (Response, erro
 	if companies == "" {
 		companies = "Ninguna"
 	}
+	origins := strings.Join(config.BlacklistedOrigins, ", ")
+	if origins == "" {
+		origins = "Ninguno"
+	}
 	langs := strings.Join(config.Languages, ", ")
 	if langs == "" {
 		langs = "Todos"
@@ -1205,13 +1280,111 @@ func (a *Admin) ListKeywords(ctx context.Context, guildID int64) (Response, erro
 		"**Palabras clave:** " + keywords,
 		"**Palabras excluidas:** " + blockedKeywords,
 		"**Empresas ignoradas:** " + companies,
+		"**Orígenes ignorados:** " + origins,
 		"**Idiomas:** " + langs,
 	}
 	warnings := a.pauseWarnings(config.Portals, intents)
 	if len(warnings) > 0 {
 		parts = append(parts, strings.Join(warnings, "\n"), PAUSE_HELP)
 	}
-	return textResponse(strings.Join(parts, "\n")), nil
+	return textResponse(fitConfigSummary(parts, []configListSection{
+		{index: 4, label: "**Palabras clave:** ", items: config.Keywords, empty: "Ninguna"},
+		{index: 5, label: "**Palabras excluidas:** ", items: config.BlacklistedKeywords, empty: "Ninguna"},
+		{index: 6, label: "**Empresas ignoradas:** ", items: config.BlacklistedCompanies, empty: "Ninguna"},
+		{index: 7, label: "**Orígenes ignorados:** ", items: config.BlacklistedOrigins, empty: "Ninguno"},
+	})), nil
+}
+
+type configListSection struct {
+	index int
+	label string
+	items []string
+	empty string
+}
+
+func formatTermsResponse(prefix string, terms []string) string {
+	content := fmt.Sprintf("%s: **%s**.", prefix, strings.Join(terms, ", "))
+	if utf8.RuneCountInString(content) <= maxDiscordContentRunes {
+		return content
+	}
+	return fmt.Sprintf("%s: **%d**.", prefix, len(terms))
+}
+
+func fitConfigSummary(parts []string, sections []configListSection) string {
+	content := strings.Join(parts, "\n")
+	if utf8.RuneCountInString(content) <= maxDiscordContentRunes {
+		return content
+	}
+	// First compact only the origins section so existing guild configurations
+	// keep all other sections intact when origins alone push past 2000 runes.
+	if len(sections) > 0 {
+		last := sections[len(sections)-1]
+		otherRunes := utf8.RuneCountInString(content) - utf8.RuneCountInString(parts[last.index])
+		budget := maxDiscordContentRunes - otherRunes - utf8.RuneCountInString(last.label)
+		parts[last.index] = last.label + summarizeList(last.items, last.empty, budget)
+		content = strings.Join(parts, "\n")
+		if utf8.RuneCountInString(content) <= maxDiscordContentRunes {
+			return content
+		}
+	}
+	// If still over the limit, share the remaining budget across all list sections.
+	sectionSet := make(map[int]struct{}, len(sections))
+	labelsRunes := 0
+	for _, sec := range sections {
+		sectionSet[sec.index] = struct{}{}
+		labelsRunes += utf8.RuneCountInString(sec.label)
+	}
+	fixedRunes := len(parts) - 1 + labelsRunes
+	for i, part := range parts {
+		if _, isList := sectionSet[i]; !isList {
+			fixedRunes += utf8.RuneCountInString(part)
+		}
+	}
+	budgetPerSection := 0
+	if len(sections) > 0 && maxDiscordContentRunes > fixedRunes {
+		budgetPerSection = (maxDiscordContentRunes - fixedRunes) / len(sections)
+	}
+	for _, sec := range sections {
+		parts[sec.index] = sec.label + summarizeList(sec.items, sec.empty, budgetPerSection)
+	}
+	content = strings.Join(parts, "\n")
+	if utf8.RuneCountInString(content) <= maxDiscordContentRunes {
+		return content
+	}
+	return truncateRunes(content, maxDiscordContentRunes-1) + "…"
+}
+
+func summarizeList(items []string, empty string, maxRunes int) string {
+	if len(items) == 0 {
+		return empty
+	}
+	full := strings.Join(items, ", ")
+	if utf8.RuneCountInString(full) <= maxRunes {
+		return full
+	}
+	shown := make([]string, 0, len(items))
+	used := 0
+	for i, item := range items {
+		remaining := len(items) - i - 1
+		sep := 0
+		if len(shown) > 0 {
+			sep = 2
+		}
+		suffix := ""
+		if remaining > 0 {
+			suffix = fmt.Sprintf(" … (+%d más)", remaining)
+		}
+		itemLen := utf8.RuneCountInString(item)
+		if used+sep+itemLen+utf8.RuneCountInString(suffix) > maxRunes {
+			break
+		}
+		shown = append(shown, item)
+		used += sep + itemLen
+	}
+	if len(shown) == 0 {
+		return fmt.Sprintf("(%d en total)", len(items))
+	}
+	return fmt.Sprintf("%s … (+%d más)", strings.Join(shown, ", "), len(items)-len(shown))
 }
 
 // Status reports the bot state and the guild's portal health.

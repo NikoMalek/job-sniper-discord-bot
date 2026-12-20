@@ -44,6 +44,15 @@ CREATE TABLE IF NOT EXISTS guild_blacklisted_keywords (
         ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS guild_blacklisted_origins (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    origin TEXT NOT NULL,
+    UNIQUE (guild_id, origin),
+    FOREIGN KEY (guild_id) REFERENCES guild_configs(guild_id)
+        ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS guild_languages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     guild_id INTEGER NOT NULL,
@@ -182,6 +191,7 @@ func (s *Store) Initialize(ctx context.Context) error {
 		{table: "guild_keywords", column: "keyword"},
 		{table: "guild_blacklisted_companies", column: "company"},
 		{table: "guild_blacklisted_keywords", column: "keyword"},
+		{table: "guild_blacklisted_origins", column: "origin"},
 		{table: "guild_languages", column: "language"},
 		{table: "guild_role_alert_keywords", column: "keyword"},
 	} {

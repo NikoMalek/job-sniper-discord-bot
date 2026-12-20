@@ -190,6 +190,12 @@ func TestMigrateLegacyDatabase(t *testing.T) {
 	if !reflect.DeepEqual(config.BlacklistedKeywords, []string{"práctica"}) {
 		t.Errorf("BlacklistedKeywords = %v, want [práctica]", config.BlacklistedKeywords)
 	}
+	if len(config.BlacklistedOrigins) != 0 {
+		t.Errorf("BlacklistedOrigins = %v, want empty after legacy migration", config.BlacklistedOrigins)
+	}
+	if added, err := store.AddBlacklistedOrigin(ctx, guild, "WhatJobs"); err != nil || !added {
+		t.Errorf("AddBlacklistedOrigin() after legacy migration = %v, %v, want true, nil", added, err)
+	}
 	if !reflect.DeepEqual(config.Languages, []string{"english"}) {
 		t.Errorf("Languages = %v, want [english]", config.Languages)
 	}

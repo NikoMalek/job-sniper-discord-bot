@@ -225,7 +225,7 @@ func TestRegisterCommandsUsesResolvedAppIDAndGlobalScope(t *testing.T) {
 	if resolver.id != "app-1" || registrar.appID != "app-1" || registrar.guildID != "" {
 		t.Fatalf("registrar call = %q, %q (resolver %q)", registrar.appID, registrar.guildID, resolver.id)
 	}
-	if got, want := len(registrar.commands), 22; got != want {
+	if got, want := len(registrar.commands), 24; got != want {
 		t.Fatalf("registered %d commands, want %d", got, want)
 	}
 	if client.applicationID != "app-1" {
