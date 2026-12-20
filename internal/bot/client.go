@@ -62,6 +62,7 @@ type ClientOptions struct {
 	ApplicationLookup ApplicationResolver
 	InteractionSender InteractionSender
 	ExperimentalStore ExperimentalStore
+	ExperimentalRoles RoleResolver
 	Experimental      *Experimental
 }
 
@@ -164,12 +165,17 @@ func NewClient(options ClientOptions) (*Client, error) {
 		responded:         make(map[string]bool),
 		ready:             make(chan struct{}),
 	}
+	roles := options.ExperimentalRoles
+	if roles == nil {
+		roles = NewDiscordRoleResolver(session)
+	}
 	client.experimental = options.Experimental
 	if client.experimental == nil && experimentalStore != nil {
 		created, err := NewExperimental(ExperimentalOptions{
 			Store:    experimentalStore,
 			Registry: registry,
 			Messages: sender,
+			Roles:    roles,
 			Sync: func(ctx context.Context, guildID int64, enabled bool) error {
 				return client.SyncExperimentalCommands(ctx, guildID, enabled)
 			},
@@ -575,6 +581,10 @@ func (c *Client) handleAutocomplete(ctx context.Context, interaction *discordgo.
 		choices, err = c.admin.RemoveKeywordAutocomplete(ctx, guildID, current)
 	case "remove-blacklist-keyword":
 		choices, err = c.admin.RemoveBlacklistKeywordAutocomplete(ctx, guildID, current)
+	case "remove-blacklist-company":
+		choices, err = c.admin.RemoveBlacklistCompanyAutocomplete(ctx, guildID, current)
+	case "add-portal":
+		choices, err = c.admin.AddPortalAutocomplete(ctx, guildID, current)
 	case "remove-portal":
 		choices, err = c.admin.RemovePortalAutocomplete(ctx, guildID, current)
 	default:
@@ -596,18 +606,32 @@ func (c *Client) handleAutocomplete(ctx context.Context, interaction *discordgo.
 }
 
 func focusedOption(data discordgo.ApplicationCommandInteractionData) (name, value string) {
-	for _, option := range data.Options {
-		if option == nil {
-			continue
-		}
-		if option.Focused {
-			return option.Name, optionStringValue(option)
-		}
+	if foundName, foundValue, ok := findFocusedOption(data.Options); ok {
+		return foundName, foundValue
 	}
 	if len(data.Options) > 0 && data.Options[0] != nil {
 		return data.Options[0].Name, optionStringValue(data.Options[0])
 	}
 	return "", ""
+}
+
+func findFocusedOption(options []*discordgo.ApplicationCommandInteractionDataOption) (name, value string, ok bool) {
+	for _, option := range options {
+		if option == nil {
+			continue
+		}
+		if option.Focused {
+			return option.Name, optionStringValue(option), true
+		}
+		if nestedName, nestedValue, nested := findFocusedOption(option.Options); nested {
+			return nestedName, nestedValue, true
+		}
+	}
+	return "", "", false
+}
+
+func topLevelOption(data discordgo.ApplicationCommandInteractionData, name string) *discordgo.ApplicationCommandInteractionDataOption {
+	return data.GetOption(name)
 }
 
 func optionStringValue(option *discordgo.ApplicationCommandInteractionDataOption) string {

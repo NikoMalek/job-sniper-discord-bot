@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/job"
@@ -96,6 +98,25 @@ func (s *Sender) SendJobs(
 func (s *Sender) SendJobsForGuild(
 	ctx context.Context, guildID int64, channelID string, jobs []job.Job,
 ) (bool, error) {
+	return s.sendJobs(ctx, guildID, channelID, jobs, nil)
+}
+
+// SendRoleJobsForGuild delivers an additional notification that pings the
+// configured roles that matched this job group. The normal notification is sent
+// separately by the monitor.
+func (s *Sender) SendRoleJobsForGuild(
+	ctx context.Context, guildID int64, roleIDs []int64, channelID string, jobs []job.Job,
+) (bool, error) {
+	roleIDs = normalizeRoleIDs(roleIDs)
+	if len(roleIDs) == 0 {
+		return false, nil
+	}
+	return s.sendJobs(ctx, guildID, channelID, jobs, roleIDs)
+}
+
+func (s *Sender) sendJobs(
+	ctx context.Context, guildID int64, channelID string, jobs []job.Job, roleIDs []int64,
+) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, fmt.Errorf("send jobs: %w", err)
 	}
@@ -133,7 +154,9 @@ func (s *Sender) SendJobsForGuild(
 		if err := ctx.Err(); err != nil {
 			return false, fmt.Errorf("send jobs: %w", err)
 		}
-		message, err := s.prepareMessage(jobs, attachment, withFile, experimental, language, token)
+		message, err := s.prepareMessage(
+			jobs, attachment, withFile, experimental, language, token, roleIDs,
+		)
 		if err != nil {
 			return false, err
 		}
@@ -181,6 +204,7 @@ func (s *Sender) prepareMessage(
 	attachment *LogoAttachment,
 	withFile, experimental bool,
 	language, token string,
+	roleIDs []int64,
 ) (*discordgo.MessageSend, error) {
 	build := BuildJobsEmbed
 	if experimental {
@@ -192,6 +216,14 @@ func (s *Sender) prepareMessage(
 	}
 	message := &discordgo.MessageSend{
 		Embeds: []*discordgo.MessageEmbed{embed},
+	}
+	roleIDs = normalizeRoleIDs(roleIDs)
+	if len(roleIDs) > 0 {
+		message.Content = roleAlertContent(roleIDs)
+		message.AllowedMentions = &discordgo.MessageAllowedMentions{
+			Parse: []discordgo.AllowedMentionType{},
+			Roles: allowedMentionRoles(roleIDs),
+		}
 	}
 	if experimental {
 		message.Components = []discordgo.MessageComponent{
@@ -212,6 +244,45 @@ func (s *Sender) prepareMessage(
 		embed.Thumbnail = nil
 	}
 	return message, nil
+}
+
+func roleMention(roleID int64) string {
+	return "<@&" + strconv.FormatInt(roleID, 10) + ">"
+}
+
+func roleAlertContent(roleIDs []int64) string {
+	mentions := make([]string, 0, len(roleIDs))
+	for _, roleID := range roleIDs {
+		mentions = append(mentions, roleMention(roleID))
+	}
+	return "Aviso para " + strings.Join(mentions, " ") + ": puede interesarles esta vacante."
+}
+
+func normalizeRoleIDs(roleIDs []int64) []int64 {
+	if len(roleIDs) == 0 {
+		return nil
+	}
+	seen := make(map[int64]struct{}, len(roleIDs))
+	out := make([]int64, 0, len(roleIDs))
+	for _, roleID := range roleIDs {
+		if roleID == 0 {
+			continue
+		}
+		if _, ok := seen[roleID]; ok {
+			continue
+		}
+		seen[roleID] = struct{}{}
+		out = append(out, roleID)
+	}
+	return out
+}
+
+func allowedMentionRoles(roleIDs []int64) []string {
+	roles := make([]string, 0, len(roleIDs))
+	for _, roleID := range roleIDs {
+		roles = append(roles, strconv.FormatInt(roleID, 10))
+	}
+	return roles
 }
 
 func discordStatusCode(err error) int {

@@ -1,0 +1,129 @@
+{
+  "spanish": {
+    "negations": [
+      "no buscamos",
+      "no requiere",
+      "no requieren",
+      "no necesita",
+      "no necesitan",
+      "no exige",
+      "no exigen",
+      "no es",
+      "no son",
+      "no es necesario",
+      "no imprescindible",
+      "no necesariamente",
+      "sin experiencia",
+      "sin requerir",
+      "sin necesidad"
+    ],
+    "direct": ["no"],
+    "resets": [
+      "sino",
+      "pero",
+      "en cambio",
+      "mas",
+      "buscamos",
+      "busca",
+      "buscan",
+      "requerimos",
+      "necesitamos"
+    ]
+  },
+  "english": {
+    "negations": [
+      "not looking for",
+      "we are not looking for",
+      "we're not looking for",
+      "we do not need",
+      "we don't need",
+      "we do not require",
+      "we don't require",
+      "no need for",
+      "not required",
+      "not necessary",
+      "not necessarily",
+      "without experience",
+      "without requiring",
+      "no experience"
+    ],
+    "direct": ["not", "no"],
+    "resets": [
+      "but",
+      "however",
+      "instead",
+      "rather",
+      "we are looking for",
+      "we're looking for",
+      "looking for",
+      "we need",
+      "we require",
+      "seeking"
+    ]
+  },
+  "portuguese": {
+    "negations": [
+      "não buscamos",
+      "não procuramos",
+      "não exigimos",
+      "não requeremos",
+      "não é necessário",
+      "não necessariamente",
+      "sem experiência",
+      "sem exigir",
+      "sem necessidade"
+    ],
+    "direct": ["não"],
+    "resets": [
+      "mas",
+      "porém",
+      "em vez disso",
+      "buscamos",
+      "procuramos",
+      "exigimos",
+      "requeremos"
+    ]
+  },
+  "french": {
+    "negations": [
+      "ne cherchons pas",
+      "ne recherchons pas",
+      "ne demandons pas",
+      "ne requérons pas",
+      "pas besoin",
+      "pas nécessairement",
+      "sans expérience",
+      "sans exiger"
+    ],
+    "direct": ["pas"],
+    "resets": [
+      "mais",
+      "cependant",
+      "plutôt",
+      "nous cherchons",
+      "nous recherchons",
+      "nous avons besoin"
+    ]
+  },
+  "german": {
+    "negations": [
+      "wir suchen keine",
+      "wir suchen keinen",
+      "wir benötigen keine",
+      "keine Erfahrung",
+      "ohne Erfahrung",
+      "nicht zwingend",
+      "nicht notwendig",
+      "nicht erforderlich"
+    ],
+    "direct": ["kein", "keinen", "keine", "nicht"],
+    "resets": [
+      "aber",
+      "jedoch",
+      "stattdessen",
+      "wir suchen",
+      "wir benötigen",
+      "gesucht"
+    ]
+  }
+}
