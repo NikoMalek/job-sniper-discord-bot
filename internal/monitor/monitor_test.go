@@ -363,21 +363,35 @@ func TestRunOnceSkipsGuildWithoutChannelOrPortals(t *testing.T) {
 }
 
 func TestRegistryPortals(t *testing.T) {
-	scraper := &fullFakeScraper{BaseScraper: scrapers.NewBaseScraper("linkedin", "LinkedIn", nil)}
-	registry := scrapers.NewRegistry(scraper)
+	zeta := &fullFakeScraper{BaseScraper: scrapers.NewBaseScraper("zeta", "Zeta", nil)}
+	linkedIn := &fullFakeScraper{BaseScraper: scrapers.NewBaseScraper("linkedin", "LinkedIn", nil)}
+	alpha := &fullFakeScraper{BaseScraper: scrapers.NewBaseScraper("alpha", "Alpha", nil)}
+	registry := scrapers.NewRegistry(zeta, linkedIn, alpha)
 	portals := NewRegistryPortals(registry)
 	if portals.Get("missing") != nil {
 		t.Fatal("Get(missing) != nil")
 	}
-	if portals.Get("linkedin") != scraper {
+	if portals.Get("linkedin") != linkedIn {
 		t.Fatal("Get(linkedin) did not return the registered scraper")
 	}
 	all := portals.All()
-	if len(all) != 1 || all[0].Slug() != "linkedin" {
-		t.Fatalf("All() = %#v, want one linkedin portal", all)
+	gotSlugs := make([]string, 0, len(all))
+	for _, portal := range all {
+		gotSlugs = append(gotSlugs, portal.Slug())
+	}
+	wantSlugs := []string{"zeta", "linkedin", "alpha"}
+	if !reflect.DeepEqual(gotSlugs, wantSlugs) {
+		t.Fatalf("All() slugs = %v, want %v", gotSlugs, wantSlugs)
 	}
 	if got := NewRegistryPortals(nil).All(); len(got) != 0 {
 		t.Fatalf("All() with nil registry = %#v, want none", got)
+	}
+
+	mon, _ := setupMonitor(t, func(options *Options, _ *testDeps) {
+		options.Portals = portals
+	})
+	if got, want := mon.availablePortals(), "zeta, linkedin, alpha"; got != want {
+		t.Fatalf("availablePortals() = %q, want %q", got, want)
 	}
 }
 

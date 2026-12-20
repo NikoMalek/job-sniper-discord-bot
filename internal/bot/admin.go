@@ -91,6 +91,7 @@ type Store interface {
 type PortalRegistry interface {
 	Get(slug string) scrapers.Scraper
 	Scrapers() map[string]scrapers.Scraper
+	OrderedSlugs() []string
 	PortalNames(slugs []string) []string
 }
 
@@ -168,9 +169,6 @@ func NewAdmin(ctx context.Context, options AdminOptions) (*Admin, error) {
 		countryByCode = catalog.CountryByCode
 	}
 	order := append([]string(nil), options.PortalOrder...)
-	if len(order) == 0 {
-		order = defaultPortalOrder()
-	}
 	maxLocations := options.MaxLocations
 	if maxLocations == 0 {
 		maxLocations = locations.MaxLocations
@@ -453,22 +451,11 @@ func (a *Admin) portalLabel(slug string) string {
 }
 
 func (a *Admin) orderedPortals() []string {
-	return orderedPortalSlugs(a.portals, a.portalOrder)
-}
-
-func defaultPortalOrder() []string {
-	return []string{
-		scrapers.LinkedInSlug,
-		scrapers.ChileTrabajosSlug,
-		scrapers.ComputrabajoSlug,
-		scrapers.FirstJobSlug,
-		scrapers.GetOnBoardSlug,
-		scrapers.TrabajandoSlug,
-		scrapers.FreehireSlug,
-		scrapers.BNESlug,
-		scrapers.LaborumSlug,
-		scrapers.EmpleosPublicosSlug,
+	order := a.portalOrder
+	if len(order) == 0 {
+		order = a.portals.OrderedSlugs()
 	}
+	return orderedPortalSlugs(a.portals, order)
 }
 
 func orderedPortalSlugs(registry PortalRegistry, order []string) []string {
@@ -1040,7 +1027,7 @@ func (a *Admin) AddPortalAutocomplete(ctx context.Context, guildID int64, curren
 	}
 	needle := strings.ToLower(strings.TrimSpace(current))
 	choices := make([]Choice, 0)
-	for _, slug := range orderedPortalSlugs(a.portals, a.portalOrder) {
+	for _, slug := range a.orderedPortals() {
 		if _, ok := active[slug]; ok {
 			continue
 		}

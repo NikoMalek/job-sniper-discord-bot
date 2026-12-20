@@ -517,3 +517,71 @@ func TestLocationKeyAndIntentsFallBackToWorldwide(t *testing.T) {
 		t.Fatalf("intents() = %#v", intents)
 	}
 }
+
+func TestPortalOrderingUsesRegistryOrder(t *testing.T) {
+	registry := scrapers.NewRegistry(
+		&fakeScraper{slug: "zeta", source: "Zeta"},
+		&fakeScraper{slug: "alpha", source: "Alpha"},
+		&fakeScraper{slug: "mid", source: "Mid"},
+	)
+
+	choices := PortalChoices(registry)
+	wantChoices := []Choice{
+		{Name: "Zeta", Value: "zeta"},
+		{Name: "Alpha", Value: "alpha"},
+		{Name: "Mid", Value: "mid"},
+	}
+	if !reflect.DeepEqual(choices, wantChoices) {
+		t.Fatalf("PortalChoices() = %#v, want %#v", choices, wantChoices)
+	}
+
+	admin, err := NewAdmin(context.Background(), AdminOptions{
+		Store:    &fakeStore{},
+		Registry: registry,
+	})
+	if err != nil {
+		t.Fatalf("NewAdmin() error = %v", err)
+	}
+	if got, want := admin.orderedPortals(), []string{"zeta", "alpha", "mid"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("orderedPortals() = %v, want %v", got, want)
+	}
+	autocomplete, err := admin.AddPortalAutocomplete(context.Background(), 1, "")
+	if err != nil {
+		t.Fatalf("AddPortalAutocomplete() error = %v", err)
+	}
+	if !reflect.DeepEqual(autocomplete, wantChoices) {
+		t.Fatalf("AddPortalAutocomplete() = %#v, want %#v", autocomplete, wantChoices)
+	}
+	listResp, err := admin.ListPortals(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("ListPortals() error = %v", err)
+	}
+	listText := responseContent(t, listResp)
+	zetaIdx := strings.Index(listText, "`zeta`")
+	alphaIdx := strings.Index(listText, "`alpha`")
+	midIdx := strings.Index(listText, "`mid`")
+	if !(zetaIdx >= 0 && zetaIdx < alphaIdx && alphaIdx < midIdx) {
+		t.Fatalf("ListPortals() order wrong (zeta=%d alpha=%d mid=%d) in:\n%s", zetaIdx, alphaIdx, midIdx, listText)
+	}
+
+	overrideAdmin, err := NewAdmin(context.Background(), AdminOptions{
+		Store:       &fakeStore{},
+		Registry:    registry,
+		PortalOrder: []string{"mid"},
+	})
+	if err != nil {
+		t.Fatalf("NewAdmin(override) error = %v", err)
+	}
+	if got, want := overrideAdmin.orderedPortals(), []string{"mid", "alpha", "zeta"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("orderedPortals(override) = %v, want %v", got, want)
+	}
+
+	defaultChoices := PortalChoices(nil)
+	defaultSlugs := make([]string, 0, len(defaultChoices))
+	for _, choice := range defaultChoices {
+		defaultSlugs = append(defaultSlugs, choice.Value)
+	}
+	if !reflect.DeepEqual(defaultSlugs, scrapers.OrderedSlugs()) {
+		t.Fatalf("PortalChoices(nil) slugs = %v, want %v", defaultSlugs, scrapers.OrderedSlugs())
+	}
+}

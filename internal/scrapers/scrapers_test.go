@@ -2,6 +2,7 @@ package scrapers
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/job"
@@ -120,5 +121,50 @@ func TestRegistryAndPortalNames(t *testing.T) {
 		got[0] != GetOnBoardSource || got[1] != ChileTrabajosSource ||
 		got[2] != TrabajandoSource || got[3] != FreehireSource || got[4] != BNESource || got[5] != LaborumSource || got[6] != EmpleosPublicosSource {
 		t.Fatalf("unexpected portal names: %v", got)
+	}
+}
+
+func TestRegistryOrderedSlugs(t *testing.T) {
+	var nilRegistry *Registry
+	if got := nilRegistry.OrderedSlugs(); got != nil {
+		t.Fatalf("nil.OrderedSlugs() = %v, want nil", got)
+	}
+
+	var zeroRegistry Registry
+	zeroRegistry.Register(stubScraper{NewBaseScraper("zeta", "Zeta", nil)})
+	zeroRegistry.Register(stubScraper{NewBaseScraper("alpha", "Alpha", nil)})
+	zeroRegistry.Register(stubScraper{NewBaseScraper("zeta", "Zeta Updated", nil)})
+
+	gotZero := zeroRegistry.OrderedSlugs()
+	wantZero := []string{"zeta", "alpha"}
+	if !reflect.DeepEqual(gotZero, wantZero) {
+		t.Fatalf("zeroRegistry.OrderedSlugs() = %v, want %v", gotZero, wantZero)
+	}
+	if got := zeroRegistry.Get("zeta"); got == nil || got.Source() != "Zeta Updated" {
+		t.Fatalf("re-registered scraper = %v, want updated source", got)
+	}
+
+	gotZero[0] = "mutated"
+	if !reflect.DeepEqual(zeroRegistry.OrderedSlugs(), wantZero) {
+		t.Fatal("OrderedSlugs must return a defensive copy")
+	}
+
+	wantDefault := []string{
+		LinkedInSlug,
+		ChileTrabajosSlug,
+		ComputrabajoSlug,
+		FirstJobSlug,
+		GetOnBoardSlug,
+		TrabajandoSlug,
+		FreehireSlug,
+		BNESlug,
+		LaborumSlug,
+		EmpleosPublicosSlug,
+	}
+	if got := OrderedSlugs(); !reflect.DeepEqual(got, wantDefault) {
+		t.Fatalf("OrderedSlugs() = %v, want %v", got, wantDefault)
+	}
+	if got := len(DefaultRegistry().Scrapers()); got != len(wantDefault) {
+		t.Fatalf("len(DefaultRegistry().Scrapers()) = %d, want %d", got, len(wantDefault))
 	}
 }

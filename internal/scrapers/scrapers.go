@@ -112,30 +112,54 @@ func (s BaseScraper) Plan(intent *locations.LocationIntent) PortalPlan {
 // BeginCycle is the base no-op for portals without per-cycle state.
 func (s BaseScraper) BeginCycle() {}
 
-// Registry holds scraper singletons reused across monitoring cycles.
+// Registry holds scraper singletons reused across monitoring cycles and
+// preserves their registration order as the canonical portal order.
 type Registry struct {
 	mu       sync.RWMutex
 	scrapers map[string]Scraper
+	order    []string
 }
 
-// NewRegistry builds a registry from the supplied scrapers. Later entries with
-// the same slug replace earlier ones.
+// NewRegistry builds a registry from the supplied scrapers, preserving their
+// registration order. Later entries with the same slug replace earlier ones in
+// place.
 func NewRegistry(scrapers ...Scraper) *Registry {
-	registry := &Registry{scrapers: make(map[string]Scraper, len(scrapers))}
+	registry := &Registry{
+		scrapers: make(map[string]Scraper, len(scrapers)),
+		order:    make([]string, 0, len(scrapers)),
+	}
 	for _, scraper := range scrapers {
 		registry.Register(scraper)
 	}
 	return registry
 }
 
-// Register adds or replaces one scraper.
+// Register adds or replaces one scraper. Replacing an existing slug preserves
+// its original position in OrderedSlugs.
 func (r *Registry) Register(scraper Scraper) {
 	if r == nil || scraper == nil {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.scrapers[scraper.Slug()] = scraper
+	if r.scrapers == nil {
+		r.scrapers = make(map[string]Scraper)
+	}
+	slug := scraper.Slug()
+	if _, exists := r.scrapers[slug]; !exists {
+		r.order = append(r.order, slug)
+	}
+	r.scrapers[slug] = scraper
+}
+
+// OrderedSlugs returns a copy of registered portal slugs in registration order.
+func (r *Registry) OrderedSlugs() []string {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return append([]string(nil), r.order...)
 }
 
 // Get returns the scraper registered for slug, or nil when unknown.
@@ -237,11 +261,11 @@ func DefaultRegistry() *Registry {
 			ProxyHosts: []string{EmpleosPublicosProxyHost},
 		})
 		defaultRegistry = NewRegistry(
-			NewGetOnBoardScraper(GetOnBoardOptions{Fetcher: boardClient}),
+			NewLinkedInScraper(LinkedInOptions{Fetcher: linkedInClient}),
 			NewChileTrabajosScraper(ChileTrabajosOptions{Fetcher: chileClient}),
 			NewComputrabajoScraper(ComputrabajoOptions{Fetcher: computrabajoClient}),
 			NewFirstJobScraper(FirstJobOptions{Fetcher: firstJobClient}),
-			NewLinkedInScraper(LinkedInOptions{Fetcher: linkedInClient}),
+			NewGetOnBoardScraper(GetOnBoardOptions{Fetcher: boardClient}),
 			NewTrabajandoScraper(TrabajandoOptions{Fetcher: trabajandoClient}),
 			NewFreehireScraper(FreehireOptions{Fetcher: freehireClient}),
 			NewBNEScraper(BNEOptions{Fetcher: bneClient}),
@@ -250,6 +274,11 @@ func DefaultRegistry() *Registry {
 		)
 	})
 	return defaultRegistry
+}
+
+// OrderedSlugs returns the canonical portal slugs from the shared registry.
+func OrderedSlugs() []string {
+	return DefaultRegistry().OrderedSlugs()
 }
 
 // GetScraper looks up a slug in the shared registry.
