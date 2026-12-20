@@ -12,7 +12,7 @@
  *      with a long random value.
  *   3. Optional: add a variable ALLOWED_HOSTS with a comma-separated list of
  *      hosts (defaults to ChileTrabajos + LinkedIn + Computrabajo + FirstJob +
- *      Get on Board + Trabajando.com + Freehire + BNE + Laborum).
+ *      Get on Board + Trabajando.com + Freehire + BNE + Laborum + Empleos Públicos).
  *      Entries may be exact hosts or subdomain wildcards such as
  *      "*.computrabajo.com".
  *   4. Deploy. The Worker URL is https://<name>.<subdomain>.workers.dev.
@@ -28,7 +28,7 @@
 
 const ORIGIN_SCHEME = "https";
 const DEFAULT_ALLOWED_HOSTS =
-  "www.chiletrabajos.cl,www.linkedin.com,cl.linkedin.com,*.computrabajo.com,firstjob.me,www.firstjob.me,www.getonbrd.com,www.trabajando.cl,freehire.me,www.bne.cl,www.laborum.cl";
+  "www.chiletrabajos.cl,www.linkedin.com,cl.linkedin.com,*.computrabajo.com,firstjob.me,www.firstjob.me,www.getonbrd.com,www.trabajando.cl,freehire.me,www.bne.cl,www.laborum.cl,www.empleospublicos.cl";
 const DEFAULT_POST_ALLOWED_HOSTS = "www.bne.cl,www.laborum.cl";
 const UPSTREAM_TIMEOUT_MS = 25_000;
 const MAX_REDIRECTS = 10;
@@ -125,6 +125,12 @@ export default {
         headers.set(name, value);
       }
     }
+    if (request.method === "GET" && host === "www.empleospublicos.cl") {
+      const referer = request.headers.get("referer");
+      if (referer && referer.startsWith("https://www.empleospublicos.cl/")) {
+        headers.set("referer", referer);
+      }
+    }
 
     let currentURL = ORIGIN_SCHEME + "://" + host + url.pathname + url.search;
     let currentMethod = request.method;
@@ -185,6 +191,9 @@ export default {
         } else if (currentMethod === "POST" && !isAllowedHost(nextHost, postAllowed)) {
           await upstream.body?.cancel();
           return text(403, "POST redirect not allowed for host: " + nextHost);
+        }
+        if (nextHost !== "www.empleospublicos.cl" && currentMethod === "GET") {
+          headers.delete("referer");
         }
         await upstream.body?.cancel();
         currentURL = nextURL.toString();

@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const defaultAllowedHosts = "www.chiletrabajos.cl,www.linkedin.com,cl.linkedin.com,*.computrabajo.com,firstjob.me,www.firstjob.me,www.getonbrd.com,www.trabajando.cl,freehire.me,www.bne.cl,www.laborum.cl"
+const defaultAllowedHosts = "www.chiletrabajos.cl,www.linkedin.com,cl.linkedin.com,*.computrabajo.com,firstjob.me,www.firstjob.me,www.getonbrd.com,www.trabajando.cl,freehire.me,www.bne.cl,www.laborum.cl,www.empleospublicos.cl"
 const defaultPostAllowedHosts = "www.bne.cl,www.laborum.cl"
 
 func isHostInList(host, raw string) bool {
@@ -85,6 +85,9 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 			if req.Method == http.MethodPost && !isPostAllowedHost(req.URL.Hostname()) {
 				return errors.New("POST redirect not allowed for host")
 			}
+			if req.Method != http.MethodPost && !strings.EqualFold(req.URL.Hostname(), "www.empleospublicos.cl") {
+				req.Header.Del("Referer")
+			}
 			return nil
 		},
 	}
@@ -148,6 +151,11 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 		req.Header.Set("Sec-Fetch-Mode", "navigate")
 		req.Header.Set("Sec-Fetch-Site", "none")
 		req.Header.Set("Upgrade-Insecure-Requests", "1")
+		if strings.EqualFold(parsed.Hostname(), "www.empleospublicos.cl") {
+			if referer := r.Header.Get("Referer"); strings.HasPrefix(referer, "https://www.empleospublicos.cl/") {
+				req.Header.Set("Referer", referer)
+			}
+		}
 	}
 
 	resp, err := client.Do(req)
