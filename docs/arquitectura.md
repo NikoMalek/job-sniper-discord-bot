@@ -81,3 +81,13 @@ registra la fila como `sin responder` en `job_interactions` y abre un modal priv
 `Postulado` u `Omitido`. Si el usuario cierra el modal con ✕/Escape, Discord no
 notifica al bot y el registro queda `sin responder`. Implementación:
 `internal/bot/experimental.go` + `internal/store/experimental.go`.
+
+## Paginación de respuestas
+
+Las respuestas de texto que superan el límite de 2000 caracteres de Discord
+(por ejemplo `/list-portals` con muchos portales) se dividen en páginas. La
+primera respuesta muestra la página 1 con botones **Anterior** / **Siguiente**;
+cada clic edita la misma respuesta (`UpdateMessage`) en vez de crear mensajes
+nuevos. Los botones se deshabilitan en la primera y la última página, y cada
+mensaje paginado guarda su sesión en memoria por `message ID` con expiración.
+Implementación: `internal/bot/pagination.go`.

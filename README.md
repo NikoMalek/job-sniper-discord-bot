@@ -216,7 +216,9 @@ Comandos:
   actuales, explicando cómo corregirlo. `/remove-portal` solo ofrece los
   portales configurados en el servidor, tanto activos (✅) como pausados (⏸️).
 - `/list-portals`: muestra cada portal como `activo (✅)` o `pausado(⏸️)`, con la
-  búsqueda resultante y su cobertura.
+  búsqueda resultante y su cobertura. Si la respuesta supera el límite de
+  Discord, se divide en páginas navegables con botones **Anterior** y
+  **Siguiente**.
 - `/list-locations`: muestra las ubicaciones actuales, cómo se traducen en
   cada portal y los formatos aceptados.
 - `/list-keywords`: muestra la configuración actual, incluidas las ubicaciones,

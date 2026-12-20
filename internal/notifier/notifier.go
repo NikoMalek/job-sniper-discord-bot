@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/NikoMalek/job-sniper-discord-bot/internal/hiddenlink"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/job"
 	"github.com/bwmarrin/discordgo"
 )
@@ -119,6 +120,11 @@ func buildJobsEmbed(jobs []job.Job, now time.Time, experimental bool) (*discordg
 		)
 	}
 	embed.Description = strings.Join(descriptionParts, "\n\n")
+
+	if experimental && primary.URL != "" {
+		// Pegado al final del texto (sin "\n\n") para no dejar una línea vacía.
+		embed.Description += hiddenlink.Encode(primary.URL)
+	}
 
 	published := display(primary.PublishedAt, dateFallback, dateLimit)
 	if primary.PublishedAtDatetime != nil {

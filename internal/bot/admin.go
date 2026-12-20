@@ -36,6 +36,8 @@ type Response struct {
 	Content   string
 	Embed     *Embed
 	Ephemeral bool
+	// Pagination is set when the text does not fit in one Discord message.
+	Pagination *Pagination
 }
 
 // Choice is one string autocomplete result.
@@ -1076,7 +1078,7 @@ func (a *Admin) ListPortals(ctx context.Context, guildID int64) (Response, error
 		parts = append(parts, "⚠️ Ningún portal se está ejecutando con las ubicaciones actuales. Revisa `/list-locations`.")
 	}
 	parts = append(parts, PAUSE_HELP, "Usa `/add-portal` y `/remove-portal` para cambiarlos.")
-	return textResponse(strings.Join(parts, "\n\n")), nil
+	return paginatedTextResponse("list-portals", strings.Join(parts, "\n\n")), nil
 }
 
 // ListLocations reports saved locations and their per-portal translation.
