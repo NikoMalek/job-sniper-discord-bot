@@ -34,7 +34,7 @@ const (
 	// MaxLocationsPerGuild bounds saved search locations per guild.
 	MaxLocationsPerGuild = 3
 	// MaxKeywordsPerGuild bounds configured search keywords per guild.
-	MaxKeywordsPerGuild = 50
+	MaxKeywordsPerGuild = 20
 	// MaxBlacklistedCompaniesPerGuild bounds excluded companies per guild.
 	MaxBlacklistedCompaniesPerGuild = 100
 	// MaxBlacklistedKeywordsPerGuild bounds excluded title keywords per guild.
