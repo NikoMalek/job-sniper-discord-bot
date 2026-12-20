@@ -174,7 +174,7 @@ import Cmd from '../components/Cmd.astro';
     <div class="container">
       <div class="section-head">
         <h2>Comandos de la Zona Experimental</h2>
-        <p>Se habilitan únicamente en los servidores donde la zona esté activa.</p>
+        <p>Se habilitan únicamente en los servidores donde la zona esté activa: seguimiento de postulaciones (<Cmd c="/snipers" />, <Cmd c="/applications" />, <Cmd c="/debug" />) y avisos por rol (<Cmd c="/alert-role" />).</p>
       </div>
 
       <div class="info-grid">
@@ -249,7 +249,7 @@ import Cmd from '../components/Cmd.astro';
         </article>
       </div>
 
-      <div style="margin-top:1rem">
+      <div style="margin-top:1rem; display:grid; gap:1rem">
         <article class="panel">
           <div class="exp-tab-label" style="margin-bottom:0.4rem"><Cmd c="/debug" style="background:transparent;border-color:rgba(240,178,50,0.5);color:#fff4d1" /></div>
           <h3>Observaciones y reportes privados</h3>
@@ -283,30 +283,38 @@ Filtro: <strong>LinkedIn</strong>
         <article class="panel">
           <div class="exp-tab-label" style="margin-bottom:0.4rem"><Cmd c="/alert-role" style="background:transparent;border-color:rgba(240,178,50,0.5);color:#fff4d1" /></div>
           <h3>Avisos adicionales por rol</h3>
-          <p>Cuando una vacante coincide con las palabras clave de varios roles, el bot menciona a todos en un solo mensaje por canal destino, con texto adicional. El aviso normal sigue llegando como siempre; el rol es el identificador de la regla, sin nombre ni etiqueta adicional.</p>
+          <p>Configura palabras clave por rol. Cuando una vacante coincide, el bot menciona ese rol en un aviso adicional; si coinciden varios, los menciona juntos. Se publica en el canal que configures para estos avisos; si no eliges uno, usa el canal habitual de vacantes. El aviso normal también se envía. La tarjeta experimental incluye el botón <strong>🔗 Ver oferta</strong> para registrar si postulaste.</p>
           <ul class="plain-list">
-            <li><Cmd c="/alert-role add rol:@junior keywords:junior, jr, trainee" /> — crea la regla o <strong>suma</strong> palabras clave: un segundo <Cmd c="/alert-role add rol:@junior keywords:graduate" /> deja las cuatro palabras activas.</li>
-            <li><Cmd c="/alert-role add rol:@GoDevs keywords:go, golang, backend go" /> — ejemplo por tecnología/cargo.</li>
-            <li><Cmd c="/alert-role remove rol:@junior keywords:trainee" /> quita solo esas palabras (el autocompletado sugiere las keywords guardadas del rol); <Cmd c="/alert-role clear rol:@junior" /> elimina la regla completa.</li>
-            <li><Cmd c="/alert-role list" /> muestra cada rol, sus palabras y el canal destino; <Cmd c="/alert-role channel canal:#avisos-roles" /> define un canal propio y <Cmd c="/alert-role channel" /> vuelve al canal normal. Sin canal propio, el listado indica en cuál se enviarán los avisos.</li>
-            <li>Límites: <strong>10 roles por servidor</strong> y <strong>10 palabras clave por rol</strong>. Si el rol deja de existir, la regla se marca como no disponible y deja de enviar avisos.</li>
+            <li><Cmd c="/alert-role add rol:@junior keywords:junior, jr, trainee" /> — crea la regla y agrega esas palabras clave. Si vuelves a usar <code>add</code> para el mismo rol, las nuevas palabras se suman a las existentes.</li>
+            <li><Cmd c="/alert-role remove rol:@junior keywords:trainee" /> — quita solo las palabras indicadas; el autocompletado sugiere las que ya están guardadas.</li>
+            <li><Cmd c="/alert-role clear rol:@junior" /> — elimina la regla y todas las palabras clave de ese rol.</li>
+            <li><Cmd c="/alert-role list" /> — muestra las reglas, sus palabras clave y el canal donde se enviarán los avisos.</li>
+            <li><Cmd c="/alert-role channel" /> — configura el canal de avisos por rol. Indica <code>canal:#avisos-roles</code> para elegir uno; si omites el canal, se usa el canal normal de avisos.</li>
+            <li><strong>Límites:</strong> 10 roles por servidor y 10 palabras clave por rol. Si un rol deja de existir, su regla se desactiva.</li>
           </ul>
           <div class="mock-card" style="margin-top:0.9rem; max-width: 900px;">
-            <div class="mock-bar">Ejemplo — aviso adicional en #avisos-roles</div>
-            <div class="embed purple">
-              <div class="desc"><span class="mention">@junior</span> <span class="mention">@GoDevs</span> · Aviso para estos roles: puede interesarles esta vacante. <span class="link">Junior Backend Developer</span></div>
+            <div class="mock-bar">#avisos-roles — aviso adicional · Zona Experimental</div>
+            <div style="padding:0.85rem 0.85rem 0;color:#dbdee1;font-size:0.92rem">
+              Aviso para <span style="color:#c9cdfb;background:rgba(88,101,242,0.3);padding:0 0.25rem;border-radius:3px">@junior</span> <span style="color:#c9cdfb;background:rgba(88,101,242,0.3);padding:0 0.25rem;border-radius:3px">@GoDevs</span>: puede interesarles esta vacante.
+            </div>
+            <div class="embed">
+              <div class="thumb"><img src="/avatar.svg" alt="" loading="lazy" decoding="async" /></div>
+              <div class="author"><img src="/portals/linkedin.svg" alt="" loading="lazy" decoding="async" /><span>Nueva vacante · LinkedIn</span></div>
+              <div class="title">Backend Developer Python</div>
+              <div class="desc">Buscamos desarrollador backend con experiencia en Python, APIs y bases de datos…</div>
               <div class="d-fields">
                 <div>
                   <div class="d-label">Empresa</div>
                   <div class="d-value">Job Sniper</div>
                 </div>
                 <div>
-                  <div class="d-label">Palabras clave</div>
-                  <div class="d-value">junior, jr, trainee</div>
+                  <div class="d-label">Ubicación</div>
+                  <div class="d-value">Santiago, Chile (Remoto)</div>
                 </div>
               </div>
-              <div class="footer">Zona Experimental · aviso por rol</div>
+              <div class="footer">Fuente: LinkedIn • Publicada: hace 2 horas</div>
             </div>
+            <div class="mock-actions-row"><span class="mock-btn">🔗 Ver oferta</span></div>
           </div>
         </article>
       </div>

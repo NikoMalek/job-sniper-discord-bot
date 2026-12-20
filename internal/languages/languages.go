@@ -205,9 +205,14 @@ var trackingTexts = map[string]map[string]string{
 			"`/snipers` muestra el ranking, `/applications` (o " +
 			"`/applications @user`) el historial paginado con totales.\n" +
 			"`/debug` permite revisar las observaciones y comentarios dejados en " +
-			"las ofertas. Los permisos de estos comandos se configuran en " +
-			"Integraciones del servidor, como los de `/list-keywords`. Estos " +
-			"comandos solo existen mientras el modo está activado.",
+			"las ofertas.\n" +
+			"`/alert-role` permite configurar avisos por rol: asigna palabras " +
+			"clave a uno o más roles y, cuando una vacante coincide, el bot " +
+			"publica un aviso adicional que menciona a esos roles " +
+			"(add, remove, clear, list, channel).\n" +
+			"Los permisos de estos comandos se configuran en Integraciones del " +
+			"servidor, como los de `/list-keywords`. Estos comandos solo existen " +
+			"mientras el modo está activado.",
 		"english": "Offer buttons open a private modal with the link, a Yes/No " +
 			"confirmation and an optional notes/debug field. Opening it counts " +
 			"as viewed; submitting marks it as Applied or Skipped.\n" +
@@ -215,29 +220,40 @@ var trackingTexts = map[string]map[string]string{
 			"`/experimental accion:activar` or `accion:desactivar` to change it.\n" +
 			"`/snipers` shows the ranking, `/applications` (or " +
 			"`/applications @user`) the paginated history with totals.\n" +
-			"`/debug` reviews the notes left on offers. The permissions for " +
-			"these commands are configured in server Integrations, like " +
-			"`/list-keywords`. These commands only exist while the mode is " +
-			"enabled.",
-		"portuguese": "Os botões de vagas abrem um modal privado com o link, a confirmação " +
-			"Sim/Não e um campo opcional de observação/debug. Ao abrir conta " +
-			"como visto; ao enviar marca Candidatado ou Ignorado.\n" +
+			"`/debug` reviews the notes left on offers.\n" +
+			"`/alert-role` configures role alerts: assign keywords to one or more " +
+			"roles and, when a job matches, the bot posts an additional alert " +
+			"mentioning those roles (add, remove, clear, list, channel).\n" +
+			"The permissions for these commands are configured in server " +
+			"Integrations, like `/list-keywords`. These commands only exist " +
+			"while the mode is enabled.",
+		"portuguese": "Os botões de vagas abrem um modal privado com o link, a " +
+			"confirmação Sim/Não e um campo opcional de observação/debug. Ao " +
+			"abrir conta como visto; ao enviar marca Candidatado ou Ignorado.\n" +
 			"`/experimental` mostra as informações e o estado; use " +
 			"`/experimental accion:activar` ou `accion:desactivar` para alterá-lo.\n" +
 			"`/snipers` mostra o ranking, `/applications` (ou " +
 			"`/applications @user`) o histórico paginado com totais.\n" +
-			"`/debug` permite revisar as observações deixadas nas vagas. As " +
-			"permissões destes comandos são configuradas em Integrações do " +
+			"`/debug` permite revisar as observações deixadas nas vagas.\n" +
+			"`/alert-role` configura alertas por cargo: atribua palavras-chave a " +
+			"um ou mais cargos e, quando uma vaga corresponder, o bot publica " +
+			"um alerta adicional mencionando esses cargos " +
+			"(add, remove, clear, list, channel).\n" +
+			"As permissões destes comandos são configuradas em Integrações do " +
 			"servidor, como as de `/list-keywords`. Estes comandos só existem " +
 			"com o modo ativo.",
-		"french": "Les boutons d'offres ouvrent un formulaire privé avec le lien, la " +
-			"confirmation Oui/Non et un champ facultatif de remarques/debug. " +
+		"french": "Les boutons d'offres ouvrent un formulaire privé avec le lien, " +
+			"la confirmation Oui/Non et un champ facultatif de remarques/debug. " +
 			"L'ouverture compte comme vue ; l'envoi marque Candidaté ou Ignoré.\n" +
 			"`/experimental` affiche les informations et l'état ; utilisez " +
 			"`/experimental accion:activar` ou `accion:desactivar` pour le modifier.\n" +
 			"`/snipers` affiche le classement, `/applications` (ou " +
 			"`/applications @user`) l'historique paginé avec les totaux.\n" +
-			"`/debug` permet de consulter les remarques laissées sur les offres. " +
+			"`/debug` permet de consulter les remarques laissées sur les offres.\n" +
+			"`/alert-role` configure les alertes par rôle : associez des " +
+			"mots-clés à un ou plusieurs rôles et, lorsqu'une offre correspond, " +
+			"le bot publie une alerte supplémentaire en mentionnant ces rôles " +
+			"(add, remove, clear, list, channel).\n" +
 			"Les permissions de ces commandes se configurent dans les " +
 			"Intégrations du serveur, comme celles de `/list-keywords`. Ces " +
 			"commandes n'existent que lorsque le mode est actif.",
@@ -249,9 +265,14 @@ var trackingTexts = map[string]map[string]string{
 			"`/experimental accion:activar` oder `accion:desactivar` kannst du ihn ändern.\n" +
 			"`/snipers` zeigt die Rangliste, `/applications` (oder " +
 			"`/applications @user`) den paginierten Verlauf mit Summen.\n" +
-			"`/debug` zeigt die zu Stellen hinterlegten Bemerkungen. Die Rechte " +
-			"dieser Befehle werden wie bei `/list-keywords` unter Integrationen " +
-			"konfiguriert. Diese Befehle existieren nur bei aktivem Modus.",
+			"`/debug` zeigt die zu Stellen hinterlegten Bemerkungen.\n" +
+			"`/alert-role` richtet Rollen-Benachrichtigungen ein: Weise einem " +
+			"oder mehreren Rollen Schlüsselwörter zu; bei passenden Stellen " +
+			"sendet der Bot eine zusätzliche Nachricht mit Erwähnung dieser " +
+			"Rollen (add, remove, clear, list, channel).\n" +
+			"Die Rechte dieser Befehle werden wie bei `/list-keywords` unter " +
+			"Integrationen konfiguriert. Diese Befehle existieren nur bei " +
+			"aktivem Modus.",
 	},
 	"snipers_title": {
 		"spanish": "🎯 Ranking de Snipers", "english": "🎯 Snipers Ranking",
