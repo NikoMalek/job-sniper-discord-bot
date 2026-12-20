@@ -693,6 +693,7 @@ func TestLinkedInCachesSearchAndDescriptions(t *testing.T) {
 		t.Fatalf("first fetch made %d calls, want two searches and one detail", len(calls))
 	}
 
+	before := len(fetcher.Calls())
 	got, err = scraper.FetchJobs(ctx, []string{"python"}, "Chile", 24, nil)
 	if err != nil {
 		t.Fatalf("cached fetch: %v", err)
@@ -700,8 +701,8 @@ func TestLinkedInCachesSearchAndDescriptions(t *testing.T) {
 	if len(got) != 1 || got[0].Description != "Detallado" {
 		t.Fatalf("cached fetch returned %+v", got)
 	}
-	if calls := fetcher.Calls(); len(calls) != 0 {
-		t.Fatalf("cached fetch made %d calls, want 0", len(calls))
+	if delta := len(fetcher.Calls()) - before; delta != 0 {
+		t.Fatalf("cached fetch made %d calls, want 0", delta)
 	}
 
 	scraper.BeginCycle()
@@ -744,6 +745,7 @@ func TestLinkedInDefersFailuresAndSkipsKnownIDs(t *testing.T) {
 		t.Fatalf("fetch made %d calls, want two searches and two failed details", len(calls))
 	}
 
+	before := len(fetcher.Calls())
 	got, err = scraper.FetchJobs(ctx, []string{"python"}, "Chile", 24, nil)
 	if err != nil {
 		t.Fatalf("second fetch: %v", err)
@@ -751,8 +753,8 @@ func TestLinkedInDefersFailuresAndSkipsKnownIDs(t *testing.T) {
 	if len(got) != 1 || got[0].ID != "one" {
 		t.Fatalf("second fetch returned %+v", got)
 	}
-	if calls := fetcher.Calls(); len(calls) != 3 {
-		t.Fatalf("second fetch made %d calls, want one cached and two failed details", len(calls))
+	if delta := len(fetcher.Calls()) - before; delta != 3 {
+		t.Fatalf("second fetch made %d calls, want one cached and two failed details", delta)
 	}
 }
 

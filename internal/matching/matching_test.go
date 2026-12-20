@@ -3,6 +3,7 @@ package matching
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/data"
@@ -250,6 +251,18 @@ func TestNewHonorsCanceledContext(t *testing.T) {
 	cancel()
 	if _, err := New(ctx); err == nil {
 		t.Fatal("New(canceled) error = nil, want an error")
+	}
+}
+
+func TestNegationHandlesLongUnpunctuatedDescriptions(t *testing.T) {
+	matcher := newTestMatcher(t)
+	longNegated := strings.Repeat("no python ", 3000)
+	if matcher.MatchesKeyword(job.Job{Title: "Ingeniero", Description: longNegated}, "python") {
+		t.Fatal("MatchesKeyword() = true for all-negated long description, want false")
+	}
+	truncatedPositive := strings.Repeat("word ", 6000) + "python"
+	if matcher.MatchesKeyword(job.Job{Title: "Ingeniero", Description: truncatedPositive}, "python") {
+		t.Fatal("MatchesKeyword() matched past maxMatchDescriptionRunes cap")
 	}
 }
 

@@ -423,6 +423,7 @@ func TestFocusedOptionFindsNestedSubcommandOption(t *testing.T) {
 func TestSnipersRankingEmbed(t *testing.T) {
 	exp, st, _, _ := newTestExperimental(t)
 	ctx := context.Background()
+	_ = st.SetExperimentalEnabled(ctx, 10, true)
 	repository := st.experimentalStore()
 	repository.rankings = []store.SniperRanking{
 		{UserID: 7, Applications: 3, Viewed: 5},
@@ -460,6 +461,7 @@ func TestSnipersRankingEmbed(t *testing.T) {
 func TestApplicationsEmbedAndPaginator(t *testing.T) {
 	exp, st, sender, _ := newTestExperimental(t)
 	ctx := context.Background()
+	_ = st.SetExperimentalEnabled(ctx, 10, true)
 	st.config.Languages = []string{"english"}
 	repository := st.experimentalStore()
 	summary := store.ApplicationSummary{Clicked: 6, Applied: 2, Skipped: 1, Viewed: 3}
@@ -543,6 +545,7 @@ func TestApplicationsEmbedAndPaginator(t *testing.T) {
 func TestDebugEmbedAndPaginator(t *testing.T) {
 	exp, st, sender, _ := newTestExperimental(t)
 	ctx := context.Background()
+	_ = st.SetExperimentalEnabled(ctx, 10, true)
 	repository := st.experimentalStore()
 	repository.hasDebugCount = true
 	repository.debugCount = 6
@@ -1006,6 +1009,7 @@ func TestAlertRoleAddIsCumulativeAndListed(t *testing.T) {
 	exp, st, _, _ := newTestExperimental(t)
 	st.config = channelConfig(10)
 	ctx := context.Background()
+	_ = st.SetExperimentalEnabled(ctx, 10, true)
 	interaction := expCommandInteraction(10, 7, "alert-role")
 
 	expSetCommandOptions(interaction, []*discordgo.ApplicationCommandInteractionDataOption{
@@ -1062,8 +1066,9 @@ func TestAlertRoleAddIsCumulativeAndListed(t *testing.T) {
 }
 
 func TestAlertRoleRemoveClearAndLimits(t *testing.T) {
-	exp, _, _, _ := newTestExperimental(t)
+	exp, st, _, _ := newTestExperimental(t)
 	ctx := context.Background()
+	_ = st.SetExperimentalEnabled(ctx, 10, true)
 	interaction := expCommandInteraction(10, 7, "alert-role")
 
 	expSetCommandOptions(interaction, []*discordgo.ApplicationCommandInteractionDataOption{
@@ -1145,6 +1150,7 @@ func TestAlertRoleLimitsRolesPerGuild(t *testing.T) {
 		})
 	}
 	ctx := context.Background()
+	_ = st.SetExperimentalEnabled(ctx, 10, true)
 	interaction := expCommandInteraction(10, 7, "alert-role")
 	expSetCommandOptions(interaction, []*discordgo.ApplicationCommandInteractionDataOption{
 		alertRoleSub("add",
@@ -1165,6 +1171,7 @@ func TestAlertRoleChannelAndMissingRole(t *testing.T) {
 	exp, st, _, _ := newTestExperimental(t)
 	st.config = channelConfig(10)
 	ctx := context.Background()
+	_ = st.SetExperimentalEnabled(ctx, 10, true)
 	interaction := expCommandInteraction(10, 7, "alert-role")
 
 	expSetCommandOptions(interaction, []*discordgo.ApplicationCommandInteractionDataOption{
@@ -1230,8 +1237,9 @@ func TestAlertRoleChannelAndMissingRole(t *testing.T) {
 }
 
 func TestAlertRoleRejectsEveryoneAndMissingRole(t *testing.T) {
-	exp, _, _, _ := newTestExperimental(t)
+	exp, st, _, _ := newTestExperimental(t)
 	ctx := context.Background()
+	_ = st.SetExperimentalEnabled(ctx, 10, true)
 	interaction := expCommandInteraction(10, 7, "alert-role")
 
 	expSetCommandOptions(interaction, []*discordgo.ApplicationCommandInteractionDataOption{
@@ -1261,4 +1269,65 @@ func TestAlertRoleRejectsEveryoneAndMissingRole(t *testing.T) {
 	if content := resultContent(t, result); !strings.Contains(content, "ya no existe") {
 		t.Fatalf("missing role response = %q", content)
 	}
+}
+
+func TestExperimentalSecurityHardening(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("disabled guild blocks experimental subcommands", func(t *testing.T) {
+		exp, _, _, _ := newTestExperimental(t)
+		for _, cmd := range []string{"snipers", "applications", "debug", "alert-role"} {
+			result, err := exp.Command(ctx, expCommandInteraction(10, 7, cmd))
+			if err != nil {
+				t.Fatalf("Command(%s) error = %v", cmd, err)
+			}
+			if got := resultContent(t, result); !strings.Contains(got, "desactivado") {
+				t.Fatalf("Command(%s) when disabled = %q, want disabled notice", cmd, got)
+			}
+		}
+	})
+
+	t.Run("alert-role rejects non-mentionable role without permission", func(t *testing.T) {
+		exp, st, _, _ := newTestExperimental(t)
+		_ = st.SetExperimentalEnabled(ctx, 10, true)
+		interaction := expCommandInteraction(10, 7, "alert-role")
+		interaction.Member = &discordgo.Member{
+			User:        &discordgo.User{ID: "7"},
+			Permissions: discordgo.PermissionManageGuild,
+		}
+		data := interaction.ApplicationCommandData()
+		data.Resolved = &discordgo.ApplicationCommandInteractionDataResolved{
+			Roles: map[string]*discordgo.Role{
+				"100": {ID: "100", Mentionable: false},
+			},
+		}
+		data.Options = []*discordgo.ApplicationCommandInteractionDataOption{
+			alertRoleSub("add",
+				alertRoleSnowflake("rol", 100),
+				alertRoleString("keywords", "junior"),
+			),
+		}
+		interaction.Data = data
+
+		result, err := exp.Command(ctx, interaction)
+		if err != nil {
+			t.Fatalf("Command(alert-role non-mentionable) error = %v", err)
+		}
+		if got := resultContent(t, result); !strings.Contains(got, "no es mencionable") {
+			t.Fatalf("non-mentionable response = %q", got)
+		}
+	})
+
+	t.Run("safeMarkdownLink escapes closing parenthesis in URL and brackets in label", func(t *testing.T) {
+		got := safeMarkdownLink("Dev](https://phish.example/login)", "https://freehire.me/jobs/x) [Fake](https://phish.example")
+		if strings.Contains(got, "[Fake]") {
+			t.Fatalf("safeMarkdownLink did not neutralize injected URL link: %q", got)
+		}
+		if !strings.Contains(got, `Dev\]`) {
+			t.Fatalf("safeMarkdownLink did not escape ']' in label: %q", got)
+		}
+		if !strings.Contains(got, "%29") {
+			t.Fatalf("safeMarkdownLink did not escape ')': %q", got)
+		}
+	})
 }

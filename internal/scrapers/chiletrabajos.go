@@ -1182,6 +1182,11 @@ func chileParseCards(raw string) []job.Job {
 		if err != nil {
 			return
 		}
+		host := strings.ToLower(parsedURL.Hostname())
+		if !strings.EqualFold(parsedURL.Scheme, "https") ||
+			(host != ChileTrabajosProxyHost && host != "chiletrabajos.cl") {
+			return
+		}
 		match := chileIDPattern.FindStringSubmatch(parsedURL.Path)
 		if match == nil {
 			return
