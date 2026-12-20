@@ -52,6 +52,10 @@ type Store interface {
 	RemoveNotified(ctx context.Context, guildID int64, jobID, source string) error
 	CleanupNotifiedJobs(ctx context.Context, hours ...float64) (int64, error)
 	CleanupTrackedJobs(ctx context.Context, hours ...float64) (int64, error)
+	IsExperimentalEnabled(ctx context.Context, guildID int64) (bool, error)
+	GetRoleAlerts(ctx context.Context, guildID int64) ([]store.RoleAlert, error)
+	GetRoleAlertChannel(ctx context.Context, guildID int64) (*int64, error)
+	DeactivateRoleAlert(ctx context.Context, guildID, roleID int64) error
 }
 
 var _ Store = (*store.Store)(nil)
@@ -82,9 +86,17 @@ type ChannelResolver interface {
 	ResolveChannel(ctx context.Context, channelID int64) (bool, error)
 }
 
+// RoleResolver reports whether a Discord role still exists in a guild.
+type RoleResolver interface {
+	RoleExists(ctx context.Context, guildID, roleID int64) (bool, error)
+}
+
 // JobSender delivers a prepared job group to a channel in one guild.
 type JobSender interface {
 	SendJobsForGuild(ctx context.Context, guildID int64, channelID string, jobs []job.Job) (bool, error)
+	SendRoleJobsForGuild(
+		ctx context.Context, guildID int64, roleIDs []int64, channelID string, jobs []job.Job,
+	) (bool, error)
 }
 
 // Sleeper injects waits so cycles and delivery can be tested without real time.
@@ -98,6 +110,7 @@ type Options struct {
 	Portals    PortalLookup
 	Channels   ChannelResolver
 	Sender     JobSender
+	Roles      RoleResolver
 	Matcher    *matching.Matcher
 	Interval   time.Duration
 	Coalesce   time.Duration
@@ -155,6 +168,7 @@ type Monitor struct {
 	portals   PortalLookup
 	channels  ChannelResolver
 	sender    JobSender
+	roles     RoleResolver
 	matcher   *matching.Matcher
 	interval  time.Duration
 	coalesce  time.Duration
@@ -238,6 +252,7 @@ func New(ctx context.Context, options Options) (*Monitor, error) {
 		portals:        options.Portals,
 		channels:       options.Channels,
 		sender:         options.Sender,
+		roles:          options.Roles,
 		matcher:        matcher,
 		interval:       interval,
 		coalesce:       coalesce,

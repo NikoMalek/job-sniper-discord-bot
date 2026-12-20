@@ -48,7 +48,7 @@ func TestAdminCommandDefinitions(t *testing.T) {
 		!option.Required || len(option.ChannelTypes) != 1 || option.ChannelTypes[0] != discordgo.ChannelTypeGuildText {
 		t.Errorf("set-channel option = %#v", option)
 	}
-	for _, name := range []string{"remove-location", "remove-keyword", "remove-blacklist-keyword", "remove-portal"} {
+	for _, name := range []string{"remove-location", "remove-keyword", "remove-blacklist-keyword", "remove-blacklist-company", "add-portal", "remove-portal"} {
 		if !byName[name].Options[0].Autocomplete {
 			t.Errorf("%s option is not autocomplete", name)
 		}
@@ -61,10 +61,6 @@ func TestAdminCommandDefinitions(t *testing.T) {
 	languageChoices := byName["add-language"].Options[0].Choices
 	if len(languageChoices) != 5 || languageChoices[0].Name != "Español (spanish)" {
 		t.Errorf("language choices = %#v", languageChoices)
-	}
-	portalChoices := byName["add-portal"].Options[0].Choices
-	if len(portalChoices) != 2 || portalChoices[0].Name != "LinkedIn" || portalChoices[1].Value != "chiletrabajos" {
-		t.Errorf("portal choices = %#v", portalChoices)
 	}
 }
 
@@ -164,6 +160,34 @@ func TestPortalAutocomplete(t *testing.T) {
 		t.Fatalf("autocomplete error = %v", err)
 	}
 	want := []Choice{{Name: "ChileTrabajos", Value: "chiletrabajos"}}
+	if !reflect.DeepEqual(choices, want) {
+		t.Fatalf("choices = %#v, want %#v", choices, want)
+	}
+}
+
+func TestAddPortalAutocompleteExcludesActivePortals(t *testing.T) {
+	st := &fakeStore{config: store.GuildMonitorConfig{Portals: []string{"linkedin"}}}
+	admin := newTestAdmin(t, st, basicRegistry())
+	choices, err := admin.AddPortalAutocomplete(context.Background(), 1, "")
+	if err != nil {
+		t.Fatalf("autocomplete error = %v", err)
+	}
+	want := []Choice{{Name: "ChileTrabajos", Value: "chiletrabajos"}}
+	if !reflect.DeepEqual(choices, want) {
+		t.Fatalf("choices = %#v, want %#v", choices, want)
+	}
+}
+
+func TestRemoveBlacklistCompanyAutocomplete(t *testing.T) {
+	st := &fakeStore{config: store.GuildMonitorConfig{
+		BlacklistedCompanies: []string{"Manpower Chile", "Evil Corp"},
+	}}
+	admin := newTestAdmin(t, st, basicRegistry())
+	choices, err := admin.RemoveBlacklistCompanyAutocomplete(context.Background(), 1, "man")
+	if err != nil {
+		t.Fatalf("autocomplete error = %v", err)
+	}
+	want := []Choice{{Name: "Manpower Chile", Value: "Manpower Chile"}}
 	if !reflect.DeepEqual(choices, want) {
 		t.Fatalf("choices = %#v, want %#v", choices, want)
 	}

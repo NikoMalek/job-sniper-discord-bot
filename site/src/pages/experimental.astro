@@ -4,7 +4,7 @@ import Cmd from '../components/Cmd.astro';
 ---
 <BaseLayout
   title="Zona Experimental (Beta) — Job Sniper"
-  description="Seguimiento opcional de postulaciones en Job Sniper: registra si postulaste, consulta tu historial, ranking del servidor y observaciones privadas."
+  description="Seguimiento opcional de postulaciones y avisos por rol en Job Sniper: registra si postulaste, consulta tu historial, ranking del servidor y observaciones privadas."
 >
   <section class="page-intro">
     <div class="container">
@@ -13,7 +13,7 @@ import Cmd from '../components/Cmd.astro';
         Funciones extra · Beta
       </div>
       <h1 class="page-title">Zona Experimental</h1>
-      <p class="lead">Seguimiento opcional para llevar el control de tus postulaciones sin salir de Discord: abre la oferta, marca si postulaste, guarda notas y revisa tu historial o el ranking del servidor. Viene desactivada por defecto y no altera tus alertas actuales.</p>
+      <p class="lead">Seguimiento opcional para llevar el control de tus postulaciones sin salir de Discord: abre la oferta, marca si postulaste, guarda notas y revisa tu historial o el ranking del servidor. También permite avisos adicionales que mencionan a un rol cuando aparece una vacante con sus palabras clave. Viene desactivada por defecto y no altera tus alertas actuales.</p>
       <div class="cta-row" style="margin-top:1.3rem">
         <a class="btn btn-secondary" href="/">Volver al inicio</a>
       </div>
@@ -46,7 +46,7 @@ import Cmd from '../components/Cmd.astro';
           <ul class="plain-list">
             <li>Por defecto, solo los <strong>administradores del servidor</strong> pueden usar estos comandos.</li>
             <li>Puedes dar acceso a otros roles o personas desde <strong>Ajustes del servidor → Integraciones → Job Sniper → Comandos</strong>.</li>
-            <li>Al encenderla, se habilitan los comandos <Cmd c="/snipers" />, <Cmd c="/applications" /> y <Cmd c="/debug" /> exclusivamente en ese servidor.</li>
+            <li>Al encenderla, se habilitan los comandos <Cmd c="/snipers" />, <Cmd c="/applications" />, <Cmd c="/debug" /> y <Cmd c="/alert-role" /> exclusivamente en ese servidor.</li>
           </ul>
           <div class="callout info" style="margin-top:0.9rem"><strong>Sin interrupciones:</strong> puedes apagarla en cualquier momento. Las alertas nuevas siguen llegando en formato normal, tu configuración y filtros se conservan y las ofertas anteriores siguen disponibles para postular.</div>
         </article>
@@ -276,6 +276,36 @@ Filtro: <strong>LinkedIn</strong>
             <div class="mock-actions-row">
               <span class="mock-btn gray disabled">◀ Anterior</span>
               <span class="mock-btn gray disabled">Siguiente ▶</span>
+            </div>
+          </div>
+        </article>
+
+        <article class="panel">
+          <div class="exp-tab-label" style="margin-bottom:0.4rem"><Cmd c="/alert-role" style="background:transparent;border-color:rgba(240,178,50,0.5);color:#fff4d1" /></div>
+          <h3>Avisos adicionales por rol</h3>
+          <p>Cuando una vacante coincide con las palabras clave de varios roles, el bot menciona a todos en un solo mensaje por canal destino, con texto adicional. El aviso normal sigue llegando como siempre; el rol es el identificador de la regla, sin nombre ni etiqueta adicional.</p>
+          <ul class="plain-list">
+            <li><Cmd c="/alert-role add rol:@junior keywords:junior, jr, trainee" /> — crea la regla o <strong>suma</strong> palabras clave: un segundo <Cmd c="/alert-role add rol:@junior keywords:graduate" /> deja las cuatro palabras activas.</li>
+            <li><Cmd c="/alert-role add rol:@GoDevs keywords:go, golang, backend go" /> — ejemplo por tecnología/cargo.</li>
+            <li><Cmd c="/alert-role remove rol:@junior keywords:trainee" /> quita solo esas palabras (el autocompletado sugiere las keywords guardadas del rol); <Cmd c="/alert-role clear rol:@junior" /> elimina la regla completa.</li>
+            <li><Cmd c="/alert-role list" /> muestra cada rol, sus palabras y el canal destino; <Cmd c="/alert-role channel canal:#avisos-roles" /> define un canal propio y <Cmd c="/alert-role channel" /> vuelve al canal normal. Sin canal propio, el listado indica en cuál se enviarán los avisos.</li>
+            <li>Límites: <strong>10 roles por servidor</strong> y <strong>10 palabras clave por rol</strong>. Si el rol deja de existir, la regla se marca como no disponible y deja de enviar avisos.</li>
+          </ul>
+          <div class="mock-card" style="margin-top:0.9rem; max-width: 900px;">
+            <div class="mock-bar">Ejemplo — aviso adicional en #avisos-roles</div>
+            <div class="embed purple">
+              <div class="desc"><span class="mention">@junior</span> <span class="mention">@GoDevs</span> · Aviso para estos roles: puede interesarles esta vacante. <span class="link">Junior Backend Developer</span></div>
+              <div class="d-fields">
+                <div>
+                  <div class="d-label">Empresa</div>
+                  <div class="d-value">Job Sniper</div>
+                </div>
+                <div>
+                  <div class="d-label">Palabras clave</div>
+                  <div class="d-value">junior, jr, trainee</div>
+                </div>
+              </div>
+              <div class="footer">Zona Experimental · aviso por rol</div>
             </div>
           </div>
         </article>

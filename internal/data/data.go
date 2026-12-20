@@ -21,6 +21,7 @@ const (
 	empleosPublicosLocationsFile    = "empleospublicos_locations.json"
 	keywordAliasesFile              = "keyword_aliases.json"
 	blacklistKeywordAliasGroupsFile = "blacklist_keyword_alias_groups.json"
+	negationCuesFile                = "negation_cues.json"
 )
 
 // Catalog holds every embedded catalog after parsing and validation.
@@ -37,6 +38,7 @@ type Catalog struct {
 	empleosPublicos EmpleosPublicosCatalog
 	keywordAliases  map[string][]string
 	blacklistGroups [][]string
+	negationCues    map[string]NegationCues
 }
 
 // Load reads, parses and validates all embedded JSON catalogs.
@@ -54,6 +56,7 @@ func Load(ctx context.Context) (*Catalog, error) {
 		empleosPublicosLocationsFile,
 		keywordAliasesFile,
 		blacklistKeywordAliasGroupsFile,
+		negationCuesFile,
 	}
 	for _, name := range files {
 		if err := ctx.Err(); err != nil {
@@ -95,6 +98,8 @@ func Load(ctx context.Context) (*Catalog, error) {
 			catalog.keywordAliases, err = parseKeywordAliases(raw)
 		case blacklistKeywordAliasGroupsFile:
 			catalog.blacklistGroups, err = parseBlacklistGroups(raw)
+		case negationCuesFile:
+			catalog.negationCues, err = parseNegationCues(raw)
 		}
 		if err != nil {
 			return nil, err
@@ -175,4 +180,17 @@ func (c *Catalog) BlacklistKeywordAliasGroups() [][]string {
 		groups[index] = append([]string(nil), group...)
 	}
 	return groups
+}
+
+// NegationCues returns a copy of the per-language negation cue catalog.
+func (c *Catalog) NegationCues() map[string]NegationCues {
+	cues := make(map[string]NegationCues, len(c.negationCues))
+	for language, group := range c.negationCues {
+		cues[language] = NegationCues{
+			Negations: append([]string(nil), group.Negations...),
+			Direct:    append([]string(nil), group.Direct...),
+			Resets:    append([]string(nil), group.Resets...),
+		}
+	}
+	return cues
 }

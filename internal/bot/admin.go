@@ -760,6 +760,25 @@ func (a *Admin) RemoveBlacklistCompany(ctx context.Context, guildID int64, value
 	return textResponse("No encontré esa empresa."), nil
 }
 
+// RemoveBlacklistCompanyAutocomplete filters configured companies by text.
+func (a *Admin) RemoveBlacklistCompanyAutocomplete(ctx context.Context, guildID int64, current string) ([]Choice, error) {
+	if guildID == 0 {
+		return []Choice{}, nil
+	}
+	config, err := a.store.GetGuildConfig(ctx, guildID)
+	if err != nil {
+		return nil, fmt.Errorf("read guild config: %w", err)
+	}
+	needle := strings.ToLower(strings.TrimSpace(current))
+	choices := make([]Choice, 0)
+	for _, company := range config.BlacklistedCompanies {
+		if strings.Contains(strings.ToLower(company), needle) {
+			choices = append(choices, Choice{Name: company, Value: company})
+		}
+	}
+	return limitChoices(choices), nil
+}
+
 // AddBlacklistKeyword excludes comma-separated words from job titles and can
 // add common aliases from the embedded catalog.
 func (a *Admin) AddBlacklistKeyword(ctx context.Context, guildID int64, value string, includeAliases bool) (Response, error) {
@@ -920,6 +939,37 @@ func (a *Admin) RemoveLanguage(ctx context.Context, guildID int64, value string)
 		return textResponse(fmt.Sprintf("Idiomas eliminados: **%s**.", strings.Join(removed, ", "))), nil
 	}
 	return textResponse("No encontré esos idiomas."), nil
+}
+
+// AddPortalAutocomplete filters portals that are not active yet.
+func (a *Admin) AddPortalAutocomplete(ctx context.Context, guildID int64, current string) ([]Choice, error) {
+	if guildID == 0 {
+		return []Choice{}, nil
+	}
+	config, err := a.store.GetGuildConfig(ctx, guildID)
+	if err != nil {
+		return nil, fmt.Errorf("read guild config: %w", err)
+	}
+	active := make(map[string]struct{}, len(config.Portals))
+	for _, slug := range config.Portals {
+		active[slug] = struct{}{}
+	}
+	needle := strings.ToLower(strings.TrimSpace(current))
+	choices := make([]Choice, 0)
+	for _, slug := range orderedPortalSlugs(a.portals, a.portalOrder) {
+		if _, ok := active[slug]; ok {
+			continue
+		}
+		scraper := a.portals.Get(slug)
+		if scraper == nil {
+			continue
+		}
+		label := a.portalLabel(slug)
+		if strings.Contains(strings.ToLower(label), needle) || strings.Contains(strings.ToLower(slug), needle) {
+			choices = append(choices, Choice{Name: label, Value: slug})
+		}
+	}
+	return limitChoices(choices), nil
 }
 
 // AddPortal activates a portal when its coverage matches the saved locations.

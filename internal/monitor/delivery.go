@@ -24,6 +24,8 @@ type deliveryCounters struct {
 	blacklistSkips        int
 	blacklistKeywordSkips int
 	sendFailures          int
+	roleAlertsSent        int
+	roleAlertsFailed      int
 }
 
 func (m *Monitor) enqueueResults(config store.GuildMonitorConfig, jobs []job.Job) {
@@ -114,13 +116,16 @@ func (m *Monitor) deliver(
 	if config.ChannelID == nil {
 		return nil
 	}
-	available, err := m.channels.ResolveChannel(ctx, *config.ChannelID)
-	if err != nil || !available {
+	normalAvailable, err := m.channels.ResolveChannel(ctx, *config.ChannelID)
+	normalChannelID := ""
+	if err == nil && normalAvailable {
+		normalChannelID = strconv.FormatInt(*config.ChannelID, 10)
+	} else {
 		m.log.Warn(fmt.Sprintf(
 			"Configured channel %s is unavailable", channelLabel(*config.ChannelID),
 		))
-		return nil
 	}
+	roleAlerts, roleChannel := m.roleAlertContext(ctx, config.GuildID)
 
 	unique := make(map[jobKey]job.Job, len(pending))
 	order := make([]jobKey, 0, len(pending))
@@ -191,6 +196,16 @@ func (m *Monitor) deliver(
 			continue
 		}
 
+		roleTargets, err := m.roleDeliveries(
+			ctx, config.GuildID, roleAlerts, roleChannel, normalChannelID, group,
+		)
+		if err != nil {
+			return err
+		}
+		if normalChannelID == "" && len(roleTargets) == 0 {
+			continue
+		}
+
 		fresh := make([]job.Job, 0, len(group))
 		for _, record := range group {
 			inserted, err := m.store.MarkNotified(
@@ -209,37 +224,63 @@ func (m *Monitor) deliver(
 			continue
 		}
 
-		channelID := strconv.FormatInt(*config.ChannelID, 10)
-		sent, err := m.sender.SendJobsForGuild(ctx, config.GuildID, channelID, fresh)
-		if err != nil {
-			return fmt.Errorf("send jobs: %w", err)
-		}
-		if sent {
-			counters.sentMessages++
-			counters.sentVariants += len(fresh)
-			for _, record := range fresh {
-				if sentBySource[record.Source] == 0 {
-					sentOrder = append(sentOrder, record.Source)
+		if normalChannelID != "" {
+			sent, err := m.sender.SendJobsForGuild(ctx, config.GuildID, normalChannelID, fresh)
+			if err != nil {
+				return fmt.Errorf("send jobs: %w", err)
+			}
+			if sent {
+				counters.sentMessages++
+				counters.sentVariants += len(fresh)
+				for _, record := range fresh {
+					if sentBySource[record.Source] == 0 {
+						sentOrder = append(sentOrder, record.Source)
+					}
+					sentBySource[record.Source]++
 				}
-				sentBySource[record.Source]++
+				m.log.Info(fmt.Sprintf(
+					"Sent job group [%s] (%s) at %s to guild %d",
+					groupLabel(fresh), repr(fresh[0].Title), repr(fresh[0].Company),
+					config.GuildID,
+				))
+				if err := m.sleeper.Sleep(ctx, m.sendPause); err != nil {
+					return fmt.Errorf("pause after send: %w", err)
+				}
+			} else {
+				counters.sendFailures += len(fresh)
+				for _, record := range fresh {
+					if err := m.store.RemoveNotified(
+						ctx, config.GuildID, record.ID, record.Source,
+					); err != nil {
+						return fmt.Errorf("roll back notified %s:%s: %w", record.Source, record.ID, err)
+					}
+				}
+				continue
 			}
-			m.log.Info(fmt.Sprintf(
-				"Sent job group [%s] (%s) at %s to guild %d",
-				groupLabel(fresh), repr(fresh[0].Title), repr(fresh[0].Company),
-				config.GuildID,
-			))
-			if err := m.sleeper.Sleep(ctx, m.sendPause); err != nil {
-				return fmt.Errorf("pause after send: %w", err)
-			}
-			continue
 		}
 
-		counters.sendFailures += len(fresh)
-		for _, record := range fresh {
-			if err := m.store.RemoveNotified(
-				ctx, config.GuildID, record.ID, record.Source,
-			); err != nil {
-				return fmt.Errorf("roll back notified %s:%s: %w", record.Source, record.ID, err)
+		for _, target := range groupRoleTargets(roleTargets) {
+			sent, err := m.sender.SendRoleJobsForGuild(
+				ctx, config.GuildID, target.roleIDs, target.channelID, fresh,
+			)
+			if err != nil {
+				return fmt.Errorf("send role alert: %w", err)
+			}
+			if !sent {
+				counters.roleAlertsFailed += len(target.roleIDs)
+				m.log.Warn(fmt.Sprintf(
+					"Could not send role alert for roles %s in guild %d",
+					formatRoleIDs(target.roleIDs), config.GuildID,
+				))
+				continue
+			}
+			counters.roleAlertsSent += len(target.roleIDs)
+			m.log.Info(fmt.Sprintf(
+				"Sent role alert for roles %s to guild %d at %s",
+				formatRoleIDs(target.roleIDs), config.GuildID, target.channelID,
+			))
+			if err := m.sleeper.Sleep(ctx, m.sendPause); err != nil {
+				return fmt.Errorf("pause after role alert: %w", err)
 			}
 		}
 	}
@@ -248,15 +289,157 @@ func (m *Monitor) deliver(
 		"Guild %d flush finished: portals=%s sent_by_source=%s unique=%d "+
 			"sent_messages=%d sent_variants=%d duplicate_groups=%d grouped_jobs=%d "+
 			"already_seen=%d language_skips=%d keyword_skips=%d blacklist_skips=%d "+
-			"blacklist_keyword_skips=%d send_failures=%d",
+			"blacklist_keyword_skips=%d send_failures=%d role_alerts_sent=%d "+
+			"role_alerts_failed=%d",
 		config.GuildID, joinCounts(scrapedBySource, sourceOrder),
 		joinCounts(sentBySource, sentOrder), len(unique),
 		counters.sentMessages, counters.sentVariants, counters.duplicateGroups,
 		counters.groupedJobs, counters.alreadySeen, counters.languageSkips,
 		counters.keywordSkips, counters.blacklistSkips, counters.blacklistKeywordSkips,
-		counters.sendFailures,
+		counters.sendFailures, counters.roleAlertsSent, counters.roleAlertsFailed,
 	))
 	return nil
+}
+
+type roleDelivery struct {
+	roleID    int64
+	channelID string
+}
+
+type roleDeliveryGroup struct {
+	channelID string
+	roleIDs   []int64
+}
+
+func groupRoleTargets(targets []roleDelivery) []roleDeliveryGroup {
+	if len(targets) == 0 {
+		return nil
+	}
+	groups := make([]roleDeliveryGroup, 0, len(targets))
+	indexByChannel := make(map[string]int, len(targets))
+	for _, target := range targets {
+		index, ok := indexByChannel[target.channelID]
+		if !ok {
+			indexByChannel[target.channelID] = len(groups)
+			groups = append(groups, roleDeliveryGroup{
+				channelID: target.channelID,
+				roleIDs:   []int64{target.roleID},
+			})
+			continue
+		}
+		groups[index].roleIDs = append(groups[index].roleIDs, target.roleID)
+	}
+	return groups
+}
+
+func formatRoleIDs(roleIDs []int64) string {
+	parts := make([]string, 0, len(roleIDs))
+	for _, roleID := range roleIDs {
+		parts = append(parts, strconv.FormatInt(roleID, 10))
+	}
+	return strings.Join(parts, ",")
+}
+
+func (m *Monitor) roleAlertContext(
+	ctx context.Context, guildID int64,
+) ([]store.RoleAlert, *int64) {
+	enabled, err := m.store.IsExperimentalEnabled(ctx, guildID)
+	if err != nil {
+		m.log.Warn(fmt.Sprintf(
+			"Could not read experimental mode for guild %d: %v", guildID, err,
+		))
+		return nil, nil
+	}
+	if !enabled {
+		return nil, nil
+	}
+	alerts, err := m.store.GetRoleAlerts(ctx, guildID)
+	if err != nil {
+		m.log.Warn(fmt.Sprintf(
+			"Could not read role alerts for guild %d: %v", guildID, err,
+		))
+		return nil, nil
+	}
+	dedicated, err := m.store.GetRoleAlertChannel(ctx, guildID)
+	if err != nil {
+		m.log.Warn(fmt.Sprintf(
+			"Could not read role alert channel for guild %d: %v", guildID, err,
+		))
+		return alerts, nil
+	}
+	return alerts, dedicated
+}
+
+func (m *Monitor) roleDeliveries(
+	ctx context.Context,
+	guildID int64,
+	alerts []store.RoleAlert,
+	dedicated *int64,
+	normalChannelID string,
+	jobs []job.Job,
+) ([]roleDelivery, error) {
+	if len(alerts) == 0 {
+		return nil, nil
+	}
+	targets := make([]roleDelivery, 0, len(alerts))
+	availableChannels := make(map[string]bool)
+	for _, alert := range alerts {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !alert.Active || len(alert.Keywords) == 0 {
+			continue
+		}
+		if m.roles != nil {
+			exists, err := m.roles.RoleExists(ctx, guildID, alert.RoleID)
+			if err != nil {
+				m.log.Warn(fmt.Sprintf(
+					"Could not resolve role %d in guild %d: %v", alert.RoleID, guildID, err,
+				))
+				continue
+			}
+			if !exists {
+				if err := m.store.DeactivateRoleAlert(ctx, guildID, alert.RoleID); err != nil {
+					m.log.Warn(fmt.Sprintf(
+						"Could not deactivate missing role %d in guild %d: %v",
+						alert.RoleID, guildID, err,
+					))
+				}
+				m.log.Info(fmt.Sprintf(
+					"Deactivated missing role %d in guild %d", alert.RoleID, guildID,
+				))
+				continue
+			}
+		}
+		if !anyMatchesKeyword(m.matcher, jobs, alert.Keywords) {
+			continue
+		}
+
+		channelID := normalChannelID
+		if dedicated != nil {
+			channelID = strconv.FormatInt(*dedicated, 10)
+			available, cached := availableChannels[channelID]
+			if !cached {
+				resolved, resolveErr := m.channels.ResolveChannel(ctx, *dedicated)
+				if resolveErr != nil {
+					m.log.Warn(fmt.Sprintf(
+						"Role alert channel %s is unavailable: %v", channelLabel(*dedicated), resolveErr,
+					))
+					resolved = false
+				}
+				available = resolved
+				availableChannels[channelID] = available
+			}
+			if !available {
+				continue
+			}
+		}
+		if channelID == "" {
+			continue
+		}
+		targets = append(targets, roleDelivery{roleID: alert.RoleID, channelID: channelID})
+	}
+	return targets, nil
 }
 
 func groupLabel(jobs []job.Job) string {
