@@ -687,7 +687,7 @@ func (a *Admin) AddKeyword(ctx context.Context, guildID int64, value string) (Re
 					store.MaxKeywordsPerGuild,
 				)
 				if len(added) > 0 {
-					return textResponse(formatTermsResponse("Palabras clave agregadas", added) + "\n" + limitMsg), nil
+					return textResponse(formatTermsWithSuffix("Palabras clave agregadas", added, limitMsg)), nil
 				}
 				return textResponse(limitMsg), nil
 			}
@@ -877,16 +877,32 @@ func (a *Admin) AddBlacklistKeyword(ctx context.Context, guildID int64, value st
 			"Alias comunes incluidos automáticamente: **%s**.", strings.Join(addedAliases, ", "),
 		))
 	}
+	limitMsg := ""
 	if hitLimit {
-		parts = append(parts, fmt.Sprintf(
+		limitMsg = fmt.Sprintf(
 			"Máximo **%d** palabras excluidas por servidor. Quita alguna con `/remove-blacklist-keyword` antes de agregar otra.",
 			store.MaxBlacklistedKeywordsPerGuild,
-		))
+		)
+		parts = append(parts, limitMsg)
 	}
 	if len(parts) == 0 {
 		parts = append(parts, "Todas esas palabras ya estaban en la lista de exclusión.")
 	}
-	return textResponse(strings.Join(parts, "\n")), nil
+	content := strings.Join(parts, "\n")
+	if utf8.RuneCountInString(content) > maxDiscordContentRunes {
+		compact := make([]string, 0, 3)
+		if len(addedMain) > 0 {
+			compact = append(compact, fmt.Sprintf("Palabras excluidas en títulos agregadas: **%d**.", len(addedMain)))
+		}
+		if len(addedAliases) > 0 {
+			compact = append(compact, fmt.Sprintf("Alias comunes incluidos automáticamente: **%d**.", len(addedAliases)))
+		}
+		if limitMsg != "" {
+			compact = append(compact, limitMsg)
+		}
+		content = strings.Join(compact, "\n")
+	}
+	return textResponse(content), nil
 }
 
 // RemoveBlacklistKeyword removes comma-separated excluded words.
@@ -970,7 +986,7 @@ func (a *Admin) AddBlacklistOrigin(ctx context.Context, guildID int64, value str
 					store.MaxBlacklistedOriginsPerGuild,
 				)
 				if len(added) > 0 {
-					return textResponse(formatTermsResponse("Orígenes ignorados agregados", added) + "\n" + limitMsg), nil
+					return textResponse(formatTermsWithSuffix("Orígenes ignorados agregados", added, limitMsg)), nil
 				}
 				return textResponse(limitMsg), nil
 			}
@@ -1409,11 +1425,22 @@ func checkTermLimit(existing, candidates []string, limit int, fold func(string) 
 }
 
 func formatTermsResponse(prefix string, terms []string) string {
+	return formatTermsWithSuffix(prefix, terms, "")
+}
+
+func formatTermsWithSuffix(prefix string, terms []string, suffix string) string {
 	content := fmt.Sprintf("%s: **%s**.", prefix, strings.Join(terms, ", "))
+	if suffix != "" {
+		content += "\n" + suffix
+	}
 	if utf8.RuneCountInString(content) <= maxDiscordContentRunes {
 		return content
 	}
-	return fmt.Sprintf("%s: **%d**.", prefix, len(terms))
+	compact := fmt.Sprintf("%s: **%d**.", prefix, len(terms))
+	if suffix != "" {
+		compact += "\n" + suffix
+	}
+	return compact
 }
 
 func fitConfigSummary(parts []string, sections []configListSection) string {

@@ -268,6 +268,10 @@ func TestNegationHandlesLongUnpunctuatedDescriptions(t *testing.T) {
 	if matcher.MatchesKeyword(job.Job{Title: "Ingeniero", Description: splitWord}, "python") {
 		t.Fatal("MatchesKeyword() created false match by truncating 'pythonista' into 'python'")
 	}
+	splitCombining := strings.Repeat("x ", 9997) + "cafe\u0301teria"
+	if matcher.MatchesKeyword(job.Job{Title: "Ingeniero", Description: splitCombining}, "cafe") {
+		t.Fatal("MatchesKeyword() created false match across combining mark at truncation boundary")
+	}
 	punctInWindow := strings.Repeat("x", 1024) + ".no python"
 	if matcher.MatchesKeyword(job.Job{Title: "Ingeniero", Description: punctInWindow}, "python") {
 		t.Fatal("MatchesKeyword() missed negation after punctuation within lookback window")
