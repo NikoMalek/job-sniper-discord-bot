@@ -682,10 +682,14 @@ func (a *Admin) AddKeyword(ctx context.Context, guildID int64, value string) (Re
 		ok, err := a.store.AddKeyword(ctx, guildID, keyword)
 		if err != nil {
 			if errors.Is(err, store.ErrLimitReached) {
-				return textResponse(fmt.Sprintf(
+				limitMsg := fmt.Sprintf(
 					"Máximo **%d** palabras clave por servidor. Quita alguna con `/remove-keyword` antes de agregar otra.",
 					store.MaxKeywordsPerGuild,
-				)), nil
+				)
+				if len(added) > 0 {
+					return textResponse(formatTermsResponse("Palabras clave agregadas", added) + "\n" + limitMsg), nil
+				}
+				return textResponse(limitMsg), nil
 			}
 			return Response{}, fmt.Errorf("add keyword: %w", err)
 		}
@@ -843,14 +847,13 @@ func (a *Admin) AddBlacklistKeyword(ctx context.Context, guildID int64, value st
 	}
 	addedMain := make([]string, 0)
 	addedAliases := make([]string, 0)
+	hitLimit := false
 	for _, keyword := range expanded {
 		added, err := a.store.AddBlacklistedKeyword(ctx, guildID, keyword)
 		if err != nil {
 			if errors.Is(err, store.ErrLimitReached) {
-				return textResponse(fmt.Sprintf(
-					"Máximo **%d** palabras excluidas por servidor. Quita alguna con `/remove-blacklist-keyword` antes de agregar otra.",
-					store.MaxBlacklistedKeywordsPerGuild,
-				)), nil
+				hitLimit = true
+				break
 			}
 			return Response{}, fmt.Errorf("add blacklisted keyword: %w", err)
 		}
@@ -863,7 +866,7 @@ func (a *Admin) AddBlacklistKeyword(ctx context.Context, guildID int64, value st
 			addedMain = append(addedMain, keyword)
 		}
 	}
-	parts := make([]string, 0, 2)
+	parts := make([]string, 0, 3)
 	if len(addedMain) > 0 {
 		parts = append(parts, fmt.Sprintf(
 			"Palabras excluidas en títulos agregadas: **%s**.", strings.Join(addedMain, ", "),
@@ -872,6 +875,12 @@ func (a *Admin) AddBlacklistKeyword(ctx context.Context, guildID int64, value st
 	if len(addedAliases) > 0 {
 		parts = append(parts, fmt.Sprintf(
 			"Alias comunes incluidos automáticamente: **%s**.", strings.Join(addedAliases, ", "),
+		))
+	}
+	if hitLimit {
+		parts = append(parts, fmt.Sprintf(
+			"Máximo **%d** palabras excluidas por servidor. Quita alguna con `/remove-blacklist-keyword` antes de agregar otra.",
+			store.MaxBlacklistedKeywordsPerGuild,
 		))
 	}
 	if len(parts) == 0 {
@@ -956,10 +965,14 @@ func (a *Admin) AddBlacklistOrigin(ctx context.Context, guildID int64, value str
 		ok, err := a.store.AddBlacklistedOrigin(ctx, guildID, origin)
 		if err != nil {
 			if errors.Is(err, store.ErrLimitReached) {
-				return textResponse(fmt.Sprintf(
+				limitMsg := fmt.Sprintf(
 					"Máximo **%d** orígenes ignorados por servidor. Quita alguno con `/remove-blacklist-origin` antes de agregar otro.",
 					store.MaxBlacklistedOriginsPerGuild,
-				)), nil
+				)
+				if len(added) > 0 {
+					return textResponse(formatTermsResponse("Orígenes ignorados agregados", added) + "\n" + limitMsg), nil
+				}
+				return textResponse(limitMsg), nil
 			}
 			return Response{}, fmt.Errorf("add blacklisted origin: %w", err)
 		}

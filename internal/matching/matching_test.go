@@ -264,6 +264,14 @@ func TestNegationHandlesLongUnpunctuatedDescriptions(t *testing.T) {
 	if matcher.MatchesKeyword(job.Job{Title: "Ingeniero", Description: truncatedPositive}, "python") {
 		t.Fatal("MatchesKeyword() matched past maxMatchDescriptionRunes cap")
 	}
+	splitWord := strings.Repeat("x ", 9997) + "pythonista"
+	if matcher.MatchesKeyword(job.Job{Title: "Ingeniero", Description: splitWord}, "python") {
+		t.Fatal("MatchesKeyword() created false match by truncating 'pythonista' into 'python'")
+	}
+	punctInWindow := strings.Repeat("x", 1024) + ".no python"
+	if matcher.MatchesKeyword(job.Job{Title: "Ingeniero", Description: punctInWindow}, "python") {
+		t.Fatal("MatchesKeyword() missed negation after punctuation within lookback window")
+	}
 }
 
 func TestMatchesKeywordRequiresWholePhrase(t *testing.T) {

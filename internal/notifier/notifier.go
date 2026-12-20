@@ -108,12 +108,12 @@ func buildJobsEmbed(jobs []job.Job, now time.Time, experimental bool) (*discordg
 		descriptionParts = append(descriptionParts, short)
 	}
 	descriptionParts = append(descriptionParts,
-		"**Empresa**\n"+escapeEmbedMarkdown(display(primary.Company, unspecified, fieldLimit)),
-		"**Ubicación**\n"+escapeEmbedMarkdown(display(primary.Location, unspecified, fieldLimit)),
+		"**Empresa**\n"+displayEscaped(primary.Company, unspecified, fieldLimit),
+		"**Ubicación**\n"+displayEscaped(primary.Location, unspecified, fieldLimit),
 	)
 	if len(sources) == 1 {
-		if origin := display(primary.Origin, "", fieldLimit); origin != "" {
-			descriptionParts = append(descriptionParts, "**Origen**\n"+escapeEmbedMarkdown(origin))
+		if origin := displayEscaped(primary.Origin, "", fieldLimit); origin != "" {
+			descriptionParts = append(descriptionParts, "**Origen**\n"+origin)
 		}
 	} else {
 		descriptionParts = append(descriptionParts,
@@ -250,6 +250,28 @@ func escapeEmbedMarkdown(value string) string {
 	return embedMarkdownEscaper.Replace(value)
 }
 
+func displayEscaped(value, fallback string, limit int) string {
+	cleaned := strings.Join(strings.Fields(hiddenCharReplacer.Replace(value)), " ")
+	if cleaned == "" {
+		return fallback
+	}
+	return truncateEscapedRunes(escapeEmbedMarkdown(cleaned), limit)
+}
+
+// truncateEscapedRunes caps an escaped markdown string to at most limit runes
+// without leaving a dangling trailing backslash.
+func truncateEscapedRunes(value string, limit int) string {
+	truncated := truncateRunes(value, limit)
+	backslashes := 0
+	for i := len(truncated) - 1; i >= 0 && truncated[i] == '\\'; i-- {
+		backslashes++
+	}
+	if backslashes%2 == 1 {
+		truncated = truncated[:len(truncated)-1]
+	}
+	return truncated
+}
+
 func sanitizeEmbedURL(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	parsed, err := url.Parse(trimmed)
@@ -301,7 +323,7 @@ func shortDescription(record job.Job) string {
 }
 
 func shortDescriptionFor(record job.Job, experimental bool) string {
-	description := escapeEmbedMarkdown(display(record.Description, "", shortDescriptionLimit))
+	description := displayEscaped(record.Description, "", shortDescriptionLimit)
 	if description == "" {
 		return ""
 	}

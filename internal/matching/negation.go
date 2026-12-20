@@ -131,19 +131,21 @@ func sentencePrefix(normalizedText string, termStart int) string {
 	lowerBound := 0
 	if termStart > negationMaxLookbackBytes {
 		lowerBound = termStart - negationMaxLookbackBytes
-		// Advance to the next whitespace boundary so we never split a UTF-8 rune or cue word.
-		for lowerBound < termStart && normalizedText[lowerBound] != ' ' {
-			lowerBound++
-		}
-		for lowerBound < termStart && normalizedText[lowerBound] == ' ' {
-			lowerBound++
-		}
 	}
-	start := lowerBound
 	for index := termStart - 1; index >= lowerBound; index-- {
 		switch normalizedText[index] {
 		case '.', '!', '?', ';':
 			return normalizedText[index+1 : termStart]
+		}
+	}
+	start := lowerBound
+	if start > 0 {
+		// Advance to the next whitespace boundary so we never split a UTF-8 rune or cue word.
+		for start < termStart && normalizedText[start] != ' ' {
+			start++
+		}
+		for start < termStart && normalizedText[start] == ' ' {
+			start++
 		}
 	}
 	return normalizedText[start:termStart]

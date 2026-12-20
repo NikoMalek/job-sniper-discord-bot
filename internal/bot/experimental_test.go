@@ -1330,4 +1330,46 @@ func TestExperimentalSecurityHardening(t *testing.T) {
 			t.Fatalf("safeMarkdownLink did not escape ')': %q", got)
 		}
 	})
+
+	t.Run("trackedFromMessage unescapes escaped company name", func(t *testing.T) {
+		msg := &discordgo.Message{
+			Embeds: []*discordgo.MessageEmbed{{
+				Title:       "Backend",
+				Description: "**Empresa**\nACME\\_Tech\n\n**Ubicación**\nChile" + hiddenlink.Encode("https://example.com/job/1"),
+				Footer:      &discordgo.MessageEmbedFooter{Text: "Fuente: LinkedIn • Publicada: hoy"},
+			}},
+		}
+		tracked := trackedFromMessage("tok1", 10, msg)
+		if tracked == nil || tracked.Company != "ACME_Tech" {
+			t.Fatalf("trackedFromMessage() company = %#v, want ACME_Tech", tracked)
+		}
+	})
+
+	t.Run("putView disables components of expired sessions pruned before callback", func(t *testing.T) {
+		now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+		sender := &fakeInteractionSender{}
+		exp, err := NewExperimental(ExperimentalOptions{
+			Store:     &fakeStore{},
+			Registry:  basicRegistry(),
+			Messages:  sender,
+			Now:       func() time.Time { return now },
+			AfterFunc: func(time.Duration, func()) {}, // hold callbacks
+		})
+		if err != nil {
+			t.Fatalf("NewExperimental() error = %v", err)
+		}
+		exp.putView("msg-old", &viewSession{
+			ChannelID: "chan-1", MessageID: "msg-old",
+			Kind: "applications", Language: "es", Page: 0, Pages: 2,
+		})
+		now = now.Add(experimentalViewTTL + time.Second)
+		exp.putView("msg-new", &viewSession{
+			ChannelID: "chan-1", MessageID: "msg-new",
+			Kind: "applications", Language: "es", Page: 0, Pages: 2,
+		})
+		edits := sender.messageEditSnapshot()
+		if len(edits) != 1 || edits[0].messageID != "msg-old" {
+			t.Fatalf("edits = %#v, want msg-old disabled on prune", edits)
+		}
+	})
 }

@@ -973,7 +973,7 @@ func trackedFromMessage(token string, guildID int64, message *discordgo.Message)
 		Source: "Portal de empleo",
 	}
 	if match := companyPattern.FindStringSubmatch(embed.Description); match != nil {
-		tracked.Company = strings.TrimSpace(match[1])
+		tracked.Company = unescapeEmbedMarkdown(strings.TrimSpace(match[1]))
 	}
 	if embed.Footer != nil {
 		if source := sourceFromFooter(embed.Footer.Text); source != "" {
@@ -1250,14 +1250,21 @@ func (e *Experimental) activePortalSources(config store.GuildMonitorConfig) []st
 func (e *Experimental) putView(key string, session *viewSession) {
 	now := e.now()
 	session.Expires = now.Add(experimentalViewTTL)
+	var expired []*viewSession
 	e.mu.Lock()
 	for existingKey, existing := range e.views {
 		if existing == nil || now.After(existing.Expires) {
 			delete(e.views, existingKey)
+			if existing != nil {
+				expired = append(expired, existing)
+			}
 		}
 	}
 	e.views[key] = session
 	e.mu.Unlock()
+	for _, old := range expired {
+		e.disableViewComponents(old)
+	}
 	e.scheduleViewExpiry(key, session, experimentalViewTTL)
 }
 
@@ -1604,6 +1611,26 @@ var markdownLinkLabelEscaper = strings.NewReplacer(
 	"~", `\~`,
 	"|", `\|`,
 )
+
+func unescapeEmbedMarkdown(value string) string {
+	if !strings.ContainsRune(value, '\\') {
+		return value
+	}
+	var out strings.Builder
+	out.Grow(len(value))
+	for i := 0; i < len(value); i++ {
+		if value[i] == '\\' && i+1 < len(value) {
+			switch value[i+1] {
+			case '\\', '[', ']', '*', '_', '`', '~', '|':
+				out.WriteByte(value[i+1])
+				i++
+				continue
+			}
+		}
+		out.WriteByte(value[i])
+	}
+	return out.String()
+}
 
 func safeMarkdownLink(label, rawURL string) string {
 	escapedLabel := markdownLinkLabelEscaper.Replace(label)

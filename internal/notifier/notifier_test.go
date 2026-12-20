@@ -329,4 +329,21 @@ func TestBuildJobEmbedEscapesMarkdownAndStripsHiddenChars(t *testing.T) {
 	if strings.Contains(embed.Description, "[Evil](https://phish.example") {
 		t.Fatalf("record URL broke out of markdown link: %q", embed.Description)
 	}
+
+	heavy := job.Job{
+		ID:       "2",
+		Title:    "Dev",
+		Company:  strings.Repeat("*", 1024),
+		Location: strings.Repeat("*", 1024),
+		Origin:   strings.Repeat("*", 1024),
+		Source:   "Freehire",
+		URL:      "https://example.com/job/2",
+	}
+	heavyEmbed, err := BuildJobEmbed(heavy, now)
+	if err != nil {
+		t.Fatalf("BuildJobEmbed(heavy) error = %v", err)
+	}
+	if got := utf8.RuneCountInString(heavyEmbed.Description); got > embedDescriptionLimit {
+		t.Fatalf("escaped embed description length = %d, want <= %d", got, embedDescriptionLimit)
+	}
 }

@@ -186,13 +186,31 @@ func truncateMatchRunes(value string, limit int) string {
 		return value
 	}
 	count := 0
+	cut := -1
 	for index := range value {
 		if count == limit {
-			return value[:index]
+			cut = index
+			break
 		}
 		count++
 	}
-	return value
+	if cut < 0 {
+		return value
+	}
+	// If the truncation splits a word in half, drop the incomplete trailing
+	// word so it cannot turn a longer token (e.g. "pythonista") into a false
+	// whole-word match ("python").
+	nextRune, _ := utf8.DecodeRuneInString(value[cut:])
+	if isWordRune(nextRune) {
+		for cut > 0 {
+			prevRune, size := utf8.DecodeLastRuneInString(value[:cut])
+			if !isWordRune(prevRune) {
+				break
+			}
+			cut -= size
+		}
+	}
+	return value[:cut]
 }
 
 // MatchesKeyword applies the title, overlap and description keyword rules.

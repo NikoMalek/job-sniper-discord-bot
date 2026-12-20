@@ -307,10 +307,6 @@ func (s *LinkedInScraper) FetchJobs(
 			knownCount++
 			continue
 		}
-		if s.fetcher.CircuitOpen() {
-			deferredCount++
-			continue
-		}
 		if description, ok := s.cachedDescription(id); ok {
 			cachedCount++
 			if description == "" {
@@ -320,6 +316,10 @@ func (s *LinkedInScraper) FetchJobs(
 				record.Description = description
 				enriched = append(enriched, record)
 			}
+			continue
+		}
+		if s.fetcher.CircuitOpen() {
+			deferredCount++
 			continue
 		}
 
