@@ -73,6 +73,8 @@ type Store interface {
 	RemoveBlacklistedCompany(ctx context.Context, guildID int64, company string) (bool, error)
 	AddBlacklistedKeyword(ctx context.Context, guildID int64, keyword string) (bool, error)
 	RemoveBlacklistedKeyword(ctx context.Context, guildID int64, keyword string) (bool, error)
+	AddBlacklistedOrigin(ctx context.Context, guildID int64, origin string) (bool, error)
+	RemoveBlacklistedOrigin(ctx context.Context, guildID int64, origin string) (bool, error)
 	AddLanguage(ctx context.Context, guildID int64, language string) (bool, error)
 	RemoveLanguage(ctx context.Context, guildID int64, language string) (bool, error)
 	AddPortal(ctx context.Context, guildID int64, source string) (bool, error)
@@ -859,6 +861,86 @@ func (a *Admin) RemoveBlacklistKeywordAutocomplete(ctx context.Context, guildID 
 	return limitChoices(choices), nil
 }
 
+// AddBlacklistOrigin excludes comma-separated upstream origins (such as
+// Freehire aggregators or social sources).
+func (a *Admin) AddBlacklistOrigin(ctx context.Context, guildID int64, value string) (Response, error) {
+	origins := make([]string, 0)
+	for _, part := range strings.Split(value, ",") {
+		normalized := strings.TrimSpace(truncateRunes(matching.NormalizeOrigin(part), 100))
+		if normalized == "" {
+			continue
+		}
+		origins = append(origins, normalized)
+	}
+	if len(origins) == 0 {
+		return textResponse("Debes indicar al menos un origen válido para excluir (ej. whatjobs, reddit, social)."), nil
+	}
+	added := make([]string, 0, len(origins))
+	for _, origin := range unique(origins) {
+		ok, err := a.store.AddBlacklistedOrigin(ctx, guildID, origin)
+		if err != nil {
+			return Response{}, fmt.Errorf("add blacklisted origin: %w", err)
+		}
+		if ok {
+			added = append(added, origin)
+		}
+	}
+	if len(added) > 0 {
+		return textResponse(fmt.Sprintf("Orígenes ignorados agregados: **%s**.", strings.Join(added, ", "))), nil
+	}
+	return textResponse("Todos esos orígenes ya estaban en la lista de exclusión."), nil
+}
+
+// RemoveBlacklistOrigin removes comma-separated excluded origins.
+func (a *Admin) RemoveBlacklistOrigin(ctx context.Context, guildID int64, value string) (Response, error) {
+	origins := make([]string, 0)
+	for _, part := range strings.Split(value, ",") {
+		normalized := strings.TrimSpace(truncateRunes(matching.NormalizeOrigin(part), 100))
+		if normalized == "" {
+			normalized = trimWhiteSpace(part)
+		}
+		if normalized != "" {
+			origins = append(origins, normalized)
+		}
+	}
+	if len(origins) == 0 {
+		return textResponse("Debes indicar al menos un origen."), nil
+	}
+	removed := make([]string, 0, len(origins))
+	for _, origin := range unique(origins) {
+		ok, err := a.store.RemoveBlacklistedOrigin(ctx, guildID, origin)
+		if err != nil {
+			return Response{}, fmt.Errorf("remove blacklisted origin: %w", err)
+		}
+		if ok {
+			removed = append(removed, origin)
+		}
+	}
+	if len(removed) > 0 {
+		return textResponse(fmt.Sprintf("Orígenes excluidos eliminados: **%s**.", strings.Join(removed, ", "))), nil
+	}
+	return textResponse("No encontré ninguno de esos orígenes en la lista de exclusión."), nil
+}
+
+// RemoveBlacklistOriginAutocomplete filters excluded origins by normalized text.
+func (a *Admin) RemoveBlacklistOriginAutocomplete(ctx context.Context, guildID int64, current string) ([]Choice, error) {
+	if guildID == 0 {
+		return []Choice{}, nil
+	}
+	config, err := a.store.GetGuildConfig(ctx, guildID)
+	if err != nil {
+		return nil, fmt.Errorf("read guild config: %w", err)
+	}
+	needle := matching.NormalizeOrigin(current)
+	choices := make([]Choice, 0)
+	for _, origin := range config.BlacklistedOrigins {
+		if needle == "" || strings.Contains(matching.NormalizeOrigin(origin), needle) {
+			choices = append(choices, Choice{Name: origin, Value: origin})
+		}
+	}
+	return limitChoices(choices), nil
+}
+
 // Help returns the full configuration guide embed.
 func (a *Admin) Help() Response {
 	return embedResponse(BuildHelpEmbed())
@@ -1141,6 +1223,10 @@ func (a *Admin) ListKeywords(ctx context.Context, guildID int64) (Response, erro
 	if companies == "" {
 		companies = "Ninguna"
 	}
+	origins := strings.Join(config.BlacklistedOrigins, ", ")
+	if origins == "" {
+		origins = "Ninguno"
+	}
 	langs := strings.Join(config.Languages, ", ")
 	if langs == "" {
 		langs = "Todos"
@@ -1153,6 +1239,7 @@ func (a *Admin) ListKeywords(ctx context.Context, guildID int64) (Response, erro
 		"**Palabras clave:** " + keywords,
 		"**Palabras excluidas:** " + blockedKeywords,
 		"**Empresas ignoradas:** " + companies,
+		"**Orígenes ignorados:** " + origins,
 		"**Idiomas:** " + langs,
 	}
 	warnings := a.pauseWarnings(config.Portals, intents)

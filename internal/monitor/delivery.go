@@ -23,6 +23,7 @@ type deliveryCounters struct {
 	keywordSkips          int
 	blacklistSkips        int
 	blacklistKeywordSkips int
+	blacklistOriginSkips  int
 	sendFailures          int
 }
 
@@ -137,12 +138,21 @@ func (m *Monitor) deliver(
 		}
 		scrapedBySource[record.Source]++
 	}
+	var counters deliveryCounters
 	records := make([]job.Job, 0, len(order))
 	for _, key := range order {
-		records = append(records, unique[key])
+		record := unique[key]
+		if matching.MatchesOriginBlacklist(record.Origin, config.BlacklistedOrigins) {
+			counters.blacklistOriginSkips++
+			m.log.Info(fmt.Sprintf(
+				"Skipping blacklisted origin %s for job %s:%s in guild %d",
+				repr(record.Origin), record.Source, record.ID, config.GuildID,
+			))
+			continue
+		}
+		records = append(records, record)
 	}
 	groups := dedupe.GroupJobs(records)
-	var counters deliveryCounters
 	sentBySource := make(map[string]int)
 	sentOrder := make([]string, 0)
 
@@ -248,13 +258,13 @@ func (m *Monitor) deliver(
 		"Guild %d flush finished: portals=%s sent_by_source=%s unique=%d "+
 			"sent_messages=%d sent_variants=%d duplicate_groups=%d grouped_jobs=%d "+
 			"already_seen=%d language_skips=%d keyword_skips=%d blacklist_skips=%d "+
-			"blacklist_keyword_skips=%d send_failures=%d",
+			"blacklist_keyword_skips=%d blacklist_origin_skips=%d send_failures=%d",
 		config.GuildID, joinCounts(scrapedBySource, sourceOrder),
 		joinCounts(sentBySource, sentOrder), len(unique),
 		counters.sentMessages, counters.sentVariants, counters.duplicateGroups,
 		counters.groupedJobs, counters.alreadySeen, counters.languageSkips,
 		counters.keywordSkips, counters.blacklistSkips, counters.blacklistKeywordSkips,
-		counters.sendFailures,
+		counters.blacklistOriginSkips, counters.sendFailures,
 	))
 	return nil
 }

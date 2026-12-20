@@ -22,10 +22,10 @@ el uso como usuario está en [README.md](../README.md).
 `internal/monitor/monitor.go` corre un tick cada `CHECK_INTERVAL_MINUTES`
 (minutos, admite decimales). En cada ciclo:
 
-1. `store.GetMonitorConfigs` devuelve la configuración completa por servidor (`GuildMonitorConfig`: canal, ubicaciones, keywords, empresas/keywords en lista negra, idiomas, `maxAgeHours`, portales activos).
+1. `store.GetMonitorConfigs` devuelve la configuración completa por servidor (`GuildMonitorConfig`: canal, ubicaciones, keywords, empresas/keywords/orígenes en lista negra, idiomas, `maxAgeHours`, portales activos).
 2. Por cada portal activo del servidor se evalúa `Covers(intent)` / `Plan(intent)` para **cada** ubicación configurada (máx. 3, combinadas con OR). Si ninguna ubicación es compatible, el portal queda pausado (⏸️) y no se consulta.
 3. `FetchJobs(ctx, keywords, location, maxAgeHours, knownJobIDs)` en el scraper registra en `scrapers.go` el contrato común. Devuelve `[]job.Job` normalizados.
-4. Filtrado local (`internal/matching/`): coincidencia de keywords priorizando el título (con alias de `keyword_aliases.json`) y la descripción como respaldo; exclusión por empresa y por keyword en el título (normaliza mayúsculas y acentos); filtro por idioma configurado (detección con `lingua-go` en `internal/matching/language.go`).
+4. Filtrado local (`internal/matching/`): exclusión por origen de agregadores (antes de agrupar, para no descartar variantes directas de otros portales), coincidencia de keywords priorizando el título (con alias de `keyword_aliases.json`) y la descripción como respaldo; exclusión por empresa y por keyword en el título (normaliza mayúsculas y acentos); filtro por idioma configurado (detección con `lingua-go` en `internal/matching/language.go`).
 5. Deduplicación dentro del ciclo (`internal/dedupe/`): si la misma vacante aparece en varios portales en el mismo ciclo se envía un solo mensaje con un enlace por portal; en ciclos posteriores se vuelve a enviar.
 6. Entrega (`internal/monitor/delivery.go` + `internal/notifier/`): construye los embeds, respeta el formato de la zona experimental si está activa (título sin enlace, botón **Ver oferta** con modal) y marca cada aviso como notificado (`notified_jobs`) para no repetirlo. El historial se purga a las 25 h.
 
@@ -65,7 +65,7 @@ incrementales idempotentes: columnas nuevas en `guild_configs`, renombrado
 `notified_jobs`, backfills y normalización de términos a minúsculas):
 
 - `guild_configs`: `guild_id` (PK), `channel_id`, `location` legado, `max_age_hours` (def. 24), `setup_message_sent`, `experimental_enabled`.
-- `guild_keywords`, `guild_blacklisted_companies`, `guild_blacklisted_keywords`, `guild_languages`: términos únicos por servidor.
+- `guild_keywords`, `guild_blacklisted_companies`, `guild_blacklisted_keywords`, `guild_blacklisted_origins`, `guild_languages`: términos únicos por servidor.
 - `guild_portals`: portales activos por servidor (defecto al crear el servidor: `linkedin`).
 - `guild_locations`: hasta 3 ubicaciones por servidor, con `position` (orden).
 - `notified_jobs`: PK `(guild_id, source, job_id)`; evita reenvíos entre ciclos. Purga a las 25 h.

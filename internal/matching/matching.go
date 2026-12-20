@@ -251,3 +251,41 @@ func MatchesCompanyBlacklist(company string, blacklisted []string) bool {
 	}
 	return false
 }
+
+// MatchesOriginBlacklist reports whether any blocked origin term is a substring
+// of the job's upstream origin after folding case, accents and stripping emojis
+// or punctuation. Jobs without an origin (direct portals) are never matched.
+func MatchesOriginBlacklist(origin string, blacklisted []string) bool {
+	if len(blacklisted) == 0 {
+		return false
+	}
+	normalizedOrigin := NormalizeOrigin(origin)
+	if normalizedOrigin == "" {
+		return false
+	}
+	for _, blocked := range blacklisted {
+		term := NormalizeOrigin(blocked)
+		if term == "" {
+			continue
+		}
+		if strings.Contains(normalizedOrigin, term) {
+			return true
+		}
+	}
+	return false
+}
+
+// NormalizeOrigin folds case and accents, strips emojis and punctuation, and
+// collapses whitespace for origin blacklist storage and matching.
+func NormalizeOrigin(value string) string {
+	folded := Normalize(value)
+	var builder strings.Builder
+	for _, r := range folded {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			builder.WriteRune(r)
+		} else {
+			builder.WriteByte(' ')
+		}
+	}
+	return strings.Join(strings.Fields(builder.String()), " ")
+}

@@ -205,6 +205,11 @@ Comandos:
   `trainee`, etc.); si eliges **No**, solo se agregan las palabras indicadas.
   Los grupos de alias se pueden editar en
   `internal/data/blacklist_keyword_alias_groups.json`.
+- `/add-blacklist-origin` y `/remove-blacklist-origin`: ignora o vuelve a
+  permitir orígenes de portales agregadores como Freehire (por ejemplo
+  `whatjobs, reddit, social`), aceptando coincidencias parciales normalizadas
+  (sin distinguir mayúsculas, tildes ni emojis) y varios valores separados por
+  comas. No afecta a portales directos sin origen.
 - `/add-language` y `/remove-language`: configura idiomas permitidos,
   por ejemplo `español, inglés`. La lista aparece en `/list-keywords`.
 - `/list-languages`: muestra los idiomas disponibles y los activos.

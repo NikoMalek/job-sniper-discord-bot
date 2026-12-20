@@ -351,6 +351,27 @@ func (s *Store) RemoveBlacklistedKeyword(ctx context.Context, guildID int64, key
 		guildID, lowerTerm(keyword))
 }
 
+// AddBlacklistedOrigin stores a lowercased blocked origin for a guild.
+func (s *Store) AddBlacklistedOrigin(ctx context.Context, guildID int64, origin string) (bool, error) {
+	if err := s.ensureGuild(ctx, guildID); err != nil {
+		return false, err
+	}
+	normalized := lowerTerm(origin)
+	return s.changed(ctx, `
+		INSERT INTO guild_blacklisted_origins (guild_id, origin)
+		SELECT ?, ? WHERE NOT EXISTS (
+			SELECT 1 FROM guild_blacklisted_origins
+			WHERE guild_id = ? AND origin = ?)`,
+		guildID, normalized, guildID, normalized)
+}
+
+// RemoveBlacklistedOrigin deletes a lowercased blocked origin from a guild.
+func (s *Store) RemoveBlacklistedOrigin(ctx context.Context, guildID int64, origin string) (bool, error) {
+	return s.changed(ctx,
+		"DELETE FROM guild_blacklisted_origins WHERE guild_id = ? AND origin = ?",
+		guildID, lowerTerm(origin))
+}
+
 // AddLanguage stores a lowercased language for a guild.
 func (s *Store) AddLanguage(ctx context.Context, guildID int64, language string) (bool, error) {
 	if err := s.ensureGuild(ctx, guildID); err != nil {
@@ -476,6 +497,12 @@ func (s *Store) configForGuild(ctx context.Context, guildID int64) (GuildMonitor
 	if err != nil {
 		return GuildMonitorConfig{}, err
 	}
+	blockedOrigins, err := s.strings(ctx, `
+		SELECT origin FROM guild_blacklisted_origins
+		WHERE guild_id = ? ORDER BY origin`, guildID)
+	if err != nil {
+		return GuildMonitorConfig{}, err
+	}
 	languages, err := s.strings(ctx,
 		"SELECT language FROM guild_languages WHERE guild_id = ? ORDER BY language", guildID)
 	if err != nil {
@@ -498,6 +525,7 @@ func (s *Store) configForGuild(ctx context.Context, guildID int64) (GuildMonitor
 		Keywords:             keywords,
 		BlacklistedCompanies: companies,
 		BlacklistedKeywords:  blockedKeywords,
+		BlacklistedOrigins:   blockedOrigins,
 		Languages:            languages,
 		MaxAgeHours:          maxAge,
 		Portals:              portals,

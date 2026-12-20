@@ -570,6 +570,8 @@ func (c *Client) handleAutocomplete(ctx context.Context, interaction *discordgo.
 		choices, err = c.admin.RemoveKeywordAutocomplete(ctx, guildID, current)
 	case "remove-blacklist-keyword":
 		choices, err = c.admin.RemoveBlacklistKeywordAutocomplete(ctx, guildID, current)
+	case "remove-blacklist-origin":
+		choices, err = c.admin.RemoveBlacklistOriginAutocomplete(ctx, guildID, current)
 	case "remove-portal":
 		choices, err = c.admin.RemovePortalAutocomplete(ctx, guildID, current)
 	default:
@@ -673,6 +675,10 @@ func (c *Client) dispatch(
 		return c.admin.AddBlacklistKeyword(ctx, guildID, optionString(data, "keyword"), includeAliases)
 	case "remove-blacklist-keyword":
 		return c.admin.RemoveBlacklistKeyword(ctx, guildID, optionString(data, "keyword"))
+	case "add-blacklist-origin":
+		return c.admin.AddBlacklistOrigin(ctx, guildID, optionString(data, "origin"))
+	case "remove-blacklist-origin":
+		return c.admin.RemoveBlacklistOrigin(ctx, guildID, optionString(data, "origin"))
 	case "help":
 		return c.admin.Help(), nil
 	case "add-language":

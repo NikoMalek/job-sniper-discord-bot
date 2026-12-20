@@ -512,6 +512,7 @@ func channelConfig(guildID, channelID int64) store.GuildMonitorConfig {
 		Portals:              []string{"linkedin"},
 		BlacklistedCompanies: []string{},
 		BlacklistedKeywords:  []string{},
+		BlacklistedOrigins:   []string{},
 		Languages:            []string{},
 	}
 }

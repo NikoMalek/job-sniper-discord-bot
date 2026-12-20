@@ -189,6 +189,71 @@ func TestBlacklistedKeywordsCaseInsensitiveAndMonitorConfigs(t *testing.T) {
 	}
 }
 
+func TestBlacklistedOriginsCaseInsensitiveAndMonitorConfigs(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+
+	if err := store.SetChannel(ctx, guild, 100); err != nil {
+		t.Fatalf("SetChannel() unexpected error: %v", err)
+	}
+	if _, err := store.AddKeyword(ctx, guild, "python"); err != nil {
+		t.Fatalf("AddKeyword() unexpected error: %v", err)
+	}
+	if added, err := store.AddBlacklistedOrigin(ctx, guild, "WhatJobs"); err != nil || !added {
+		t.Fatalf("AddBlacklistedOrigin(WhatJobs) = %v, %v, want true, nil", added, err)
+	}
+	if added, err := store.AddBlacklistedOrigin(ctx, guild, "whatjobs"); err != nil || added {
+		t.Fatalf("AddBlacklistedOrigin(whatjobs) = %v, %v, want false, nil", added, err)
+	}
+	if added, err := store.AddBlacklistedOrigin(ctx, guild, "Reddit"); err != nil || !added {
+		t.Fatalf("AddBlacklistedOrigin(Reddit) = %v, %v, want true, nil", added, err)
+	}
+	if added, err := store.AddBlacklistedOrigin(ctx, otherGuild, "reddit"); err != nil || !added {
+		t.Fatalf("AddBlacklistedOrigin(other guild) = %v, %v, want true, nil", added, err)
+	}
+
+	config, err := store.GetGuildConfig(ctx, guild)
+	if err != nil {
+		t.Fatalf("GetGuildConfig() unexpected error: %v", err)
+	}
+	wantBlocked := []string{"reddit", "whatjobs"}
+	if !reflect.DeepEqual(config.BlacklistedOrigins, wantBlocked) {
+		t.Fatalf("BlacklistedOrigins = %v, want %v", config.BlacklistedOrigins, wantBlocked)
+	}
+
+	configs, err := store.GetMonitorConfigs(ctx)
+	if err != nil {
+		t.Fatalf("GetMonitorConfigs() unexpected error: %v", err)
+	}
+	if len(configs) != 1 || !reflect.DeepEqual(configs[0].BlacklistedOrigins, wantBlocked) {
+		t.Fatalf("monitor blocked origins = %+v, want %v", configs, wantBlocked)
+	}
+
+	if removed, err := store.RemoveBlacklistedOrigin(ctx, guild, "WHATJOBS"); err != nil || !removed {
+		t.Fatalf("RemoveBlacklistedOrigin(WHATJOBS) = %v, %v, want true, nil", removed, err)
+	}
+	if removed, err := store.RemoveBlacklistedOrigin(ctx, guild, "WHATJOBS"); err != nil || removed {
+		t.Fatalf("RemoveBlacklistedOrigin(WHATJOBS) again = %v, %v, want false, nil", removed, err)
+	}
+	config, err = store.GetGuildConfig(ctx, guild)
+	if err != nil {
+		t.Fatalf("GetGuildConfig() unexpected error: %v", err)
+	}
+	if !reflect.DeepEqual(config.BlacklistedOrigins, []string{"reddit"}) {
+		t.Fatalf("BlacklistedOrigins = %v, want [reddit]", config.BlacklistedOrigins)
+	}
+	if removed, err := store.RemoveBlacklistedOrigin(ctx, guild, "reddit"); err != nil || !removed {
+		t.Fatalf("RemoveBlacklistedOrigin(reddit) = %v, %v, want true, nil", removed, err)
+	}
+	otherConfig, err := store.GetGuildConfig(ctx, otherGuild)
+	if err != nil {
+		t.Fatalf("GetGuildConfig(otherGuild) unexpected error: %v", err)
+	}
+	if !reflect.DeepEqual(otherConfig.BlacklistedOrigins, []string{"reddit"}) {
+		t.Fatalf("otherGuild BlacklistedOrigins = %v, want [reddit]", otherConfig.BlacklistedOrigins)
+	}
+}
+
 func TestDefaultPortalAndAddRemove(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
