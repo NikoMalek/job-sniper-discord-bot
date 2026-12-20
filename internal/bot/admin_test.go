@@ -17,6 +17,9 @@ func responseContent(t *testing.T, response Response) string {
 	if response.Embed != nil {
 		t.Fatalf("expected text response, got embed %q", response.Embed.Title)
 	}
+	if response.Pagination != nil {
+		return strings.Join(response.Pagination.Pages, "\n")
+	}
 	return response.Content
 }
 
