@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/NikoMalek/job-sniper-discord-bot/internal/hiddenlink"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/languages"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/locations"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/scrapers"
@@ -33,6 +34,8 @@ const (
 var (
 	rankMedals         = []string{"🥇", "🥈", "🥉"}
 	experimentalAction = map[string]bool{"activar": true, "desactivar": true}
+
+	companyPattern = regexp.MustCompile(`\*\*Empresa\*\*\n([^\n]+)`)
 
 	markdownURLPattern = regexp.MustCompile("(?m)(?P<url><[^: >]+:/[^ >]+>|(?:https?|steam)://[^\\s<]+[^<.,:;\"'\\]\\s])|(?P<markdown>[_~|*`]|^>(?:>>)?\\s|\\[.+\\]\\(.+\\)|^#{1,3}|^\\s*-)")
 	timestampLayouts   = []string{
@@ -924,6 +927,43 @@ func roleMention(roleID int64) string {
 	return "<@&" + strconv.FormatInt(roleID, 10) + ">"
 }
 
+// trackedFromMessage rebuilds the tracking metadata from the alert message
+// when its token row has been purged.
+func trackedFromMessage(token string, guildID int64, message *discordgo.Message) *store.TrackedJob {
+	if message == nil || len(message.Embeds) == 0 {
+		return nil
+	}
+	embed := message.Embeds[0]
+	url, ok := hiddenlink.Decode(embed.Description)
+	if !ok {
+		return nil
+	}
+	tracked := &store.TrackedJob{
+		Token: token, GuildID: guildID, JobURL: url, JobTitle: embed.Title,
+		Source: "Portal de empleo",
+	}
+	if match := companyPattern.FindStringSubmatch(embed.Description); match != nil {
+		tracked.Company = strings.TrimSpace(match[1])
+	}
+	if embed.Footer != nil {
+		if source := sourceFromFooter(embed.Footer.Text); source != "" {
+			tracked.Source = source
+		}
+	}
+	return tracked
+}
+
+// "Fuente: LinkedIn • Publicada: ..." o "Fuentes: A, B • Publicada: ..."
+func sourceFromFooter(text string) string {
+	_, rest, ok := strings.Cut(text, ": ")
+	if !ok {
+		return ""
+	}
+	list, _, _ := strings.Cut(rest, " • ")
+	first, _, _ := strings.Cut(list, ", ")
+	return strings.TrimSpace(first)
+}
+
 func (e *Experimental) trackingButton(
 	ctx context.Context, interaction *discordgo.Interaction, token string,
 ) (*CommandResult, error) {
@@ -935,9 +975,16 @@ func (e *Experimental) trackingButton(
 	if err != nil {
 		return nil, err
 	}
-	tracked, err := e.store.GetTrackedJob(ctx, strings.TrimSpace(token))
+	token = strings.TrimSpace(token)
+	tracked, err := e.store.GetTrackedJob(ctx, token)
 	if err != nil {
 		return nil, fmt.Errorf("read tracked job: %w", err)
+	}
+	if tracked == nil {
+		tracked = trackedFromMessage(token, guildID, interaction.Message)
+		if tracked != nil {
+			slog.Info("Recovered tracked job from message", "guild_id", guildID)
+		}
 	}
 	if tracked == nil || tracked.GuildID != guildID {
 		return contentResult(trackingText("expired", language, nil), true), nil

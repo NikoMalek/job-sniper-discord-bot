@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NikoMalek/job-sniper-discord-bot/internal/hiddenlink"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/scrapers"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/store"
 	"github.com/bwmarrin/discordgo"
@@ -613,6 +614,25 @@ func TestDebugEmbedAndPaginator(t *testing.T) {
 	}
 	if footer := edited.Respond.Data.Embeds[0].Footer.Text; footer != "Página 2/2 · 6 registros" {
 		t.Errorf("page two footer = %q", footer)
+	}
+}
+
+func TestTrackedFromMessage(t *testing.T) {
+	msg := &discordgo.Message{Embeds: []*discordgo.MessageEmbed{{
+		Title: "Backend Dev",
+		Description: "Resumen…\n\n**Empresa**\nACME\n\n**Ubicación**\nSantiago" +
+			hiddenlink.Encode("https://example.com/job/1"),
+		Footer: &discordgo.MessageEmbedFooter{
+			Text: "Fuentes: LinkedIn, Computrabajo • Publicada: hace 1 hora",
+		},
+	}}}
+	got := trackedFromMessage("tok", 10, msg)
+	if got == nil || got.JobURL != "https://example.com/job/1" ||
+		got.Company != "ACME" || got.Source != "LinkedIn" || got.JobTitle != "Backend Dev" {
+		t.Fatalf("trackedFromMessage() = %#v", got)
+	}
+	if trackedFromMessage("tok", 10, &discordgo.Message{}) != nil {
+		t.Fatal("expected nil without embeds")
 	}
 }
 

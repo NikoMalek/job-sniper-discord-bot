@@ -60,6 +60,9 @@ func TestLoadEmbeddedCatalogs(t *testing.T) {
 	if got := len(catalog.Laborum().Regions); got != 16 {
 		t.Errorf("len(Laborum().Regions) = %d, want 16", got)
 	}
+	if got := len(catalog.EmpleosPublicos().Regions); got != 16 {
+		t.Errorf("len(EmpleosPublicos().Regions) = %d, want 16", got)
+	}
 	if len(catalog.KeywordAliases()) == 0 {
 		t.Error("KeywordAliases() is empty")
 	}
@@ -325,6 +328,44 @@ func TestParseLaborumValidation(t *testing.T) {
 			_, err := parseLaborumCatalog([]byte(tt.raw))
 			if err == nil || err.Error() != tt.wantErr {
 				t.Fatalf("parseLaborumCatalog() error = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestParseEmpleosPublicosValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		raw     string
+		wantErr string
+	}{
+		{
+			name:    "empty regions",
+			raw:     `{"regions":[]}`,
+			wantErr: "empleospublicos_locations.json: regions list is empty",
+		},
+		{
+			name:    "empty region value",
+			raw:     `{"regions":[{"value":" ","label":"Metropolitana"}]}`,
+			wantErr: "empleospublicos_locations.json: invalid region value: \"\"",
+		},
+		{
+			name:    "duplicate region value",
+			raw:     `{"regions":[{"value":"Región Metropolitana","label":"A"},{"value":"Región Metropolitana","label":"B"}]}`,
+			wantErr: "empleospublicos_locations.json: duplicate region value: \"Región Metropolitana\"",
+		},
+		{
+			name:    "empty label",
+			raw:     `{"regions":[{"value":"Región Metropolitana","label":"  "}]}`,
+			wantErr: "empleospublicos_locations.json: empty label for region value \"Región Metropolitana\"",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := parseEmpleosPublicosCatalog([]byte(tt.raw))
+			if err == nil || err.Error() != tt.wantErr {
+				t.Fatalf("parseEmpleosPublicosCatalog() error = %v, want %q", err, tt.wantErr)
 			}
 		})
 	}

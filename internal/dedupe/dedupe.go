@@ -138,6 +138,13 @@ type queryPair struct {
 	value string
 }
 
+// isTrackingParam reports whether a query key is discarded by urlKey before
+// URLs are compared. Keys beginning with "utm_" are tracking parameters too.
+func isTrackingParam(key string) bool {
+	lowerKey := strings.ToLower(key)
+	return TrackingParams.has(lowerKey) || strings.HasPrefix(lowerKey, "utm_")
+}
+
 func urlKey(rawURL string) string {
 	cleaned := strings.TrimSpace(rawURL)
 	parsed, err := url.Parse(cleaned)
@@ -156,8 +163,7 @@ func urlKey(rawURL string) string {
 
 	query := make([]queryPair, 0)
 	for _, pair := range parseQueryPairs(parsed.RawQuery) {
-		lowerKey := strings.ToLower(pair.key)
-		if TrackingParams.has(lowerKey) || strings.HasPrefix(lowerKey, "utm_") {
+		if isTrackingParam(pair.key) {
 			continue
 		}
 		query = append(query, pair)

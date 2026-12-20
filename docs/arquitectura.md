@@ -43,7 +43,7 @@ Notas por portal que afectan al flujo:
 | `internal/scrapers` | Interfaz `Scraper`, `BaseScraper` (cobertura/planes), `Registry` y una implementación por portal. |
 | `internal/monitor` | Scheduler por intervalo, ejecución concurrente por servidor/portal (con semáforo), filtrado previo a entrega, agrupación de resultados y envío de avisos por rol. |
 | `internal/store` | Persistencia SQLite: configuración por servidor, `notified_jobs`, tracking experimental, reglas `/alert-role` y migraciones. |
-| `internal/data` | Catálogos JSON embebidos y su validación; expone países, ciudades chilenas, ubicaciones de Computrabajo/FirstJob/Trabajando/BNE/Laborum y alias de keywords. |
+| `internal/data` | Catálogos JSON embebidos y su validación; expone países, ciudades chilenas, ubicaciones de Computrabajo/FirstJob/Trabajando/BNE/Laborum/Empleos Públicos y alias de keywords. |
 | `internal/locations` | Parseo y normalización del formato estándar de ubicación (`Worldwide`, `Remoto`, `Remoto, País`, `País`, `Ciudad, País`) a `LocationIntent`. |
 | `internal/matching` | Coincidencia keyword↔vacante (alias, variantes `backend`/`back-end`, respaldo en descripción) y filtro de idioma. |
 | `internal/languages` | Catálogo de idiomas soportados y sus etiquetas para comandos. |
@@ -96,3 +96,13 @@ de `remove` ofrece las keywords ya registradas para el rol elegido. Los límites
 (10 roles y 10 keywords por rol) viven en
 `internal/store/role_alerts.go`. Implementación: `internal/store/role_alerts.go`,
 `internal/bot/roles.go` y `internal/notifier/send.go`.
+
+## Paginación de respuestas
+
+Las respuestas de texto que superan el límite de 2000 caracteres de Discord
+(por ejemplo `/list-portals` con muchos portales) se dividen en páginas. La
+primera respuesta muestra la página 1 con botones **Anterior** / **Siguiente**;
+cada clic edita la misma respuesta (`UpdateMessage`) en vez de crear mensajes
+nuevos. Los botones se deshabilitan en la primera y la última página, y cada
+mensaje paginado guarda su sesión en memoria por `message ID` con expiración.
+Implementación: `internal/bot/pagination.go`.

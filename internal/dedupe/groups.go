@@ -1,6 +1,7 @@
 package dedupe
 
 import (
+	"net/url"
 	"strings"
 
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/job"
@@ -109,26 +110,57 @@ func isWordByte(value byte) bool {
 }
 
 type fingerprint struct {
+	id                string
+	source            string
 	companyKey        string
 	titleKey          string
 	titleTokens       stringSet
 	descriptionTokens stringSet
 	urlKey            string
+	urlSpecific       bool
+}
+
+func isSpecificJobURL(rawURL string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	// Only detail paths and identifying queries make a URL specific. Tracking
+	// parameters are ignored, mirroring the normalization done by urlKey.
+	path := strings.TrimRight(parsed.EscapedPath(), "/")
+	if path != "" {
+		return true
+	}
+	for _, pair := range parseQueryPairs(parsed.RawQuery) {
+		if !isTrackingParam(pair.key) {
+			return true
+		}
+	}
+	return false
 }
 
 func newFingerprint(item job.Job) fingerprint {
 	return fingerprint{
+		id:                strings.TrimSpace(item.ID),
+		source:            strings.TrimSpace(item.Source),
 		companyKey:        companyKey(item.Company),
 		titleKey:          titleKey(item.Title),
 		titleTokens:       stringSetFromSlice(tokens(item.Title, TitleNoise)),
 		descriptionTokens: descriptionTokens(item.Description),
 		urlKey:            urlKey(item.URL),
+		urlSpecific:       isSpecificJobURL(item.URL),
 	}
 }
 
 func isDuplicate(left, right fingerprint) bool {
-	if left.urlKey != "" && left.urlKey == right.urlKey {
-		return true
+	if left.urlKey != "" && left.urlKey == right.urlKey && left.urlSpecific && right.urlSpecific {
+		sameSourceDistinctIDs := left.source != "" &&
+			strings.EqualFold(left.source, right.source) &&
+			left.id != "" && right.id != "" &&
+			left.id != right.id
+		if !sameSourceDistinctIDs {
+			return true
+		}
 	}
 	if !companiesMatch(left.companyKey, right.companyKey) {
 		return false
@@ -174,8 +206,17 @@ func GroupJobs(jobs []job.Job) [][]job.Job {
 		fingerprints[index] = newFingerprint(item)
 	}
 	parent := make([]int, len(items))
+	// sourceIDs tracks, per component root, the job ID seen for each source
+	// (lowercased). It keeps distinct jobs from one source apart even when a
+	// shared generic URL would merge them transitively.
+	sourceIDs := make([]map[string]string, len(items))
 	for index := range parent {
 		parent[index] = index
+		if fingerprints[index].source != "" && fingerprints[index].id != "" {
+			sourceIDs[index] = map[string]string{
+				strings.ToLower(fingerprints[index].source): fingerprints[index].id,
+			}
+		}
 	}
 
 	var find func(int) int
@@ -188,9 +229,22 @@ func GroupJobs(jobs []job.Job) [][]job.Job {
 	}
 	union := func(left, right int) {
 		leftRoot, rightRoot := find(left), find(right)
-		if leftRoot != rightRoot {
-			parent[rightRoot] = leftRoot
+		if leftRoot == rightRoot {
+			return
 		}
+		for source, rightID := range sourceIDs[rightRoot] {
+			if leftID, ok := sourceIDs[leftRoot][source]; ok && leftID != rightID {
+				return
+			}
+		}
+		if sourceIDs[leftRoot] == nil && len(sourceIDs[rightRoot]) > 0 {
+			sourceIDs[leftRoot] = make(map[string]string, len(sourceIDs[rightRoot]))
+		}
+		for source, id := range sourceIDs[rightRoot] {
+			sourceIDs[leftRoot][source] = id
+		}
+		sourceIDs[rightRoot] = nil
+		parent[rightRoot] = leftRoot
 	}
 
 	for left := 0; left < len(items); left++ {
