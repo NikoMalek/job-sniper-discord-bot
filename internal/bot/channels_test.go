@@ -90,3 +90,24 @@ func TestResolveChannelRequiresSessionAndLiveContext(t *testing.T) {
 		t.Fatal("ResolveChannel() with canceled context error = nil, want error")
 	}
 }
+
+func TestResolveChannelForGuildRejectsForeignGuild(t *testing.T) {
+	state := discordgo.NewState()
+	if err := state.GuildAdd(&discordgo.Guild{ID: "1"}); err != nil {
+		t.Fatalf("GuildAdd() error = %v", err)
+	}
+	if err := state.ChannelAdd(&discordgo.Channel{
+		ID:      "10",
+		Type:    discordgo.ChannelTypeGuildText,
+		GuildID: "1",
+	}); err != nil {
+		t.Fatalf("ChannelAdd() error = %v", err)
+	}
+	resolver := NewDiscordChannelResolver(&discordgo.Session{State: state})
+	if ok, err := resolver.ResolveChannelForGuild(context.Background(), 1, 10); err != nil || !ok {
+		t.Fatalf("ResolveChannelForGuild(same) = %v, %v, want true, nil", ok, err)
+	}
+	if ok, err := resolver.ResolveChannelForGuild(context.Background(), 2, 10); err != nil || ok {
+		t.Fatalf("ResolveChannelForGuild(foreign) = %v, %v, want false, nil", ok, err)
+	}
+}

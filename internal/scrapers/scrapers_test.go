@@ -3,7 +3,9 @@ package scrapers
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/job"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/locations"
@@ -166,5 +168,56 @@ func TestRegistryOrderedSlugs(t *testing.T) {
 	}
 	if got := len(DefaultRegistry().Scrapers()); got != len(wantDefault) {
 		t.Fatalf("len(DefaultRegistry().Scrapers()) = %d, want %d", got, len(wantDefault))
+	}
+}
+
+func TestScraperCardHostValidation(t *testing.T) {
+	chileHTML := `<div class="job-item"><h2 class="title"><a href="http://169.254.169.254/trabajo-123">Bad</a></h2></div>` +
+		`<div class="job-item"><h2 class="title"><a href="https://www.chiletrabajos.cl/trabajo/dev-456">Good</a></h2></div>`
+	if jobs := chileParseCards(chileHTML); len(jobs) != 1 || jobs[0].ID != "456" {
+		t.Fatalf("chileParseCards() = %+v, want only valid host job 456", jobs)
+	}
+
+	compHTML := `<article class="box_offer" data-id="1"><h2><a href="http://10.0.0.5/offer">Bad</a></h2></article>` +
+		`<article class="box_offer" data-id="2"><h2><a href="/ofertas-de-trabajo/oferta-2">Good</a></h2></article>`
+	if jobs := computrabajoParseCards(compHTML, "https://cl.computrabajo.com", time.Now()); len(jobs) != 1 || jobs[0].ID != "2" {
+		t.Fatalf("computrabajoParseCards() = %+v, want only valid host job 2", jobs)
+	}
+
+	fjHTML := `<div class="card-job"><a href="http://169.254.169.254/x?/oferta/1"><div class="card-job-top--info-heading">Bad</div></a></div>` +
+		`<div class="card-job"><a href="/oferta/2"><div class="card-job-top--info-heading">Good</div></a></div>`
+	if jobs := firstJobParseCards(fjHTML, "https://firstjob.me"); len(jobs) != 1 || jobs[0].ID != "2" {
+		t.Fatalf("firstJobParseCards() = %+v, want only valid host job 2", jobs)
+	}
+
+	if got := linkedInCleanURL("http://169.254.169.254/jobs/view/123"); got != "" {
+		t.Fatalf("linkedInCleanURL(external) = %q, want empty", got)
+	}
+	if got := linkedInCleanURL("https://evil.example/jobs/view/123"); got != "" {
+		t.Fatalf("linkedInCleanURL(evil) = %q, want empty", got)
+	}
+	if got := linkedInCleanURL("https://www.linkedin.com/jobs/view/123"); got == "" {
+		t.Fatal("linkedInCleanURL(valid) = empty, want cleaned URL")
+	}
+}
+
+func TestTrabajandoHTMLTextDoesNotAmplifyNestedLists(t *testing.T) {
+	inline := trabajandoHTMLText("<p>Requisitos: <strong>Python</strong>, <em>Node</em>.js.</p>")
+	if inline != "Requisitos: Python, Node.js." {
+		t.Fatalf("inline HTML text = %q, want %q", inline, "Requisitos: Python, Node.js.")
+	}
+
+	var builder strings.Builder
+	builder.WriteString("<p>Intro</p>")
+	for i := 0; i < 20; i++ {
+		builder.WriteString("<ul><li>")
+	}
+	builder.WriteString("UNIQUE_TOKEN")
+	for i := 0; i < 20; i++ {
+		builder.WriteString("</li></ul>")
+	}
+	got := trabajandoHTMLText(builder.String())
+	if count := strings.Count(got, "UNIQUE_TOKEN"); count != 1 {
+		t.Fatalf("UNIQUE_TOKEN repeated %d times, want 1 (got %q)", count, got)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -273,6 +274,15 @@ func (e *Experimental) Command(
 	switch data.Name {
 	case "experimental":
 		return e.experimentalStatus(ctx, interaction, guildID, language, optionString(data, "accion"))
+	}
+	enabled, err := e.store.IsExperimentalEnabled(ctx, guildID)
+	if err != nil {
+		return nil, fmt.Errorf("read experimental state: %w", err)
+	}
+	if !enabled {
+		return contentResult(trackingText("disabled", language, nil), true), nil
+	}
+	switch data.Name {
 	case "snipers":
 		return e.snipers(ctx, guildID, language)
 	case "applications":
@@ -634,7 +644,7 @@ func (e *Experimental) alertRole(
 ) (*CommandResult, error) {
 	switch {
 	case data.GetOption("add") != nil:
-		return e.alertRoleAdd(ctx, guildID, data, data.GetOption("add"))
+		return e.alertRoleAdd(ctx, interaction, guildID, data, data.GetOption("add"))
 	case data.GetOption("remove") != nil:
 		return e.alertRoleRemove(ctx, guildID, data.GetOption("remove"))
 	case data.GetOption("clear") != nil:
@@ -642,7 +652,7 @@ func (e *Experimental) alertRole(
 	case data.GetOption("list") != nil:
 		return e.alertRoleList(ctx, guildID)
 	case data.GetOption("channel") != nil:
-		return e.alertRoleChannel(ctx, guildID, data.GetOption("channel"))
+		return e.alertRoleChannel(ctx, guildID, data, data.GetOption("channel"))
 	default:
 		return contentResult(
 			"Usa `/alert-role add`, `remove`, `clear`, `list` o `channel`.", true,
@@ -652,6 +662,7 @@ func (e *Experimental) alertRole(
 
 func (e *Experimental) alertRoleAdd(
 	ctx context.Context,
+	interaction *discordgo.Interaction,
 	guildID int64,
 	data discordgo.ApplicationCommandInteractionData,
 	option *discordgo.ApplicationCommandInteractionDataOption,
@@ -659,6 +670,18 @@ func (e *Experimental) alertRoleAdd(
 	roleID := parseSnowflake(optionStringValue(option.GetOption("rol")))
 	if roleID == 0 || roleID == guildID {
 		return contentResult("Debes elegir un rol válido (no @everyone).", true), nil
+	}
+	if data.Resolved != nil {
+		if resolvedRole := data.Resolved.Roles[strconv.FormatInt(roleID, 10)]; resolvedRole != nil && !resolvedRole.Mentionable {
+			canMentionAll := interaction != nil && interaction.Member != nil &&
+				(interaction.Member.Permissions&(discordgo.PermissionMentionEveryone|discordgo.PermissionAdministrator) != 0)
+			if !canMentionAll {
+				return contentResult(
+					"Ese rol no es mencionable. Hazlo mencionable o necesitas el permiso **Mencionar @everyone, @here y todos los roles**.",
+					true,
+				), nil
+			}
+		}
 	}
 	keywords, err := roleAlertKeywords(optionStringValue(option.GetOption("keywords")))
 	if err != nil {
@@ -864,14 +887,21 @@ func (e *Experimental) alertRoleList(
 func (e *Experimental) alertRoleChannel(
 	ctx context.Context,
 	guildID int64,
+	data discordgo.ApplicationCommandInteractionData,
 	option *discordgo.ApplicationCommandInteractionDataOption,
 ) (*CommandResult, error) {
-	channelID := parseSnowflake(optionStringValue(option.GetOption("canal")))
+	rawChannelID := optionStringValue(option.GetOption("canal"))
+	channelID := parseSnowflake(rawChannelID)
 	if channelID == 0 {
 		if err := e.store.SetRoleAlertChannel(ctx, guildID, nil); err != nil {
 			return nil, fmt.Errorf("reset role alert channel: %w", err)
 		}
 		return contentResult("Los avisos por rol volverán al canal de avisos normal.", true), nil
+	}
+	if data.Resolved != nil {
+		if ch := data.Resolved.Channels[rawChannelID]; ch != nil && ch.GuildID != "" && parseSnowflake(ch.GuildID) != guildID {
+			return contentResult("El canal seleccionado debe pertenecer a este servidor.", true), nil
+		}
 	}
 	if err := e.store.SetRoleAlertChannel(ctx, guildID, &channelID); err != nil {
 		return nil, fmt.Errorf("set role alert channel: %w", err)
@@ -943,7 +973,7 @@ func trackedFromMessage(token string, guildID int64, message *discordgo.Message)
 		Source: "Portal de empleo",
 	}
 	if match := companyPattern.FindStringSubmatch(embed.Description); match != nil {
-		tracked.Company = strings.TrimSpace(match[1])
+		tracked.Company = unescapeEmbedMarkdown(strings.TrimSpace(match[1]))
 	}
 	if embed.Footer != nil {
 		if source := sourceFromFooter(embed.Footer.Text); source != "" {
@@ -995,7 +1025,7 @@ func (e *Experimental) trackingButton(
 	}
 	if !enabled {
 		message := trackingText("disabled", language, nil) + "\n\n" +
-			"[" + trackingText("open_link", language, nil) + "](" + tracked.JobURL + ")"
+			safeMarkdownLink(trackingText("open_link", language, nil), tracked.JobURL)
 		return contentResult(message, true), nil
 	}
 	userID := interactionUserID(interaction)
@@ -1130,14 +1160,15 @@ func (s *viewSession) buildDebugEmbed(
 	}
 	lines := make([]string, 0, len(reports))
 	for _, report := range reports {
-		title := escapeMarkdown(truncateText(report.JobTitle,
-			trackingText("untitled", s.Language, nil), 90))
+		title := truncateText(report.JobTitle,
+			trackingText("untitled", s.Language, nil), 90)
 		source := escapeMarkdown(truncateText(report.Source, "—", 30))
 		notes := escapeMarkdown(truncateText(report.Notes, "", 250))
 		lines = append(lines, fmt.Sprintf(
-			"`%s` · <@%d> · %s · [%s](%s) · %s\n> %s",
-			formatClickedDate(report.ClickedAt), report.UserID, source, title,
-			report.JobURL, statusText(report.Applied, s.Language), notes,
+			"`%s` · <@%d> · %s · %s · %s\n> %s",
+			formatClickedDate(report.ClickedAt), report.UserID, source,
+			safeMarkdownLink(title, report.JobURL),
+			statusText(report.Applied, s.Language), notes,
 		))
 	}
 	description := trackingText("debug_desc", s.Language, nil)
@@ -1217,21 +1248,47 @@ func (e *Experimental) activePortalSources(config store.GuildMonitorConfig) []st
 }
 
 func (e *Experimental) putView(key string, session *viewSession) {
-	session.Expires = e.now().Add(experimentalViewTTL)
+	now := e.now()
+	session.Expires = now.Add(experimentalViewTTL)
+	var expired []*viewSession
 	e.mu.Lock()
+	for existingKey, existing := range e.views {
+		if existing == nil || now.After(existing.Expires) {
+			delete(e.views, existingKey)
+			if existing != nil {
+				expired = append(expired, existing)
+			}
+		}
+	}
 	e.views[key] = session
 	e.mu.Unlock()
-	e.after(experimentalViewTTL, func() {
+	for _, old := range expired {
+		e.disableViewComponents(old)
+	}
+	e.scheduleViewExpiry(key, session, experimentalViewTTL)
+}
+
+func (e *Experimental) scheduleViewExpiry(key string, session *viewSession, delay time.Duration) {
+	if delay <= 0 {
+		delay = time.Millisecond
+	}
+	e.after(delay, func() {
+		now := e.now()
 		e.mu.Lock()
 		current := e.views[key]
-		expired := current == session && e.now().After(session.Expires)
-		if expired {
-			delete(e.views, key)
+		if current != session {
+			e.mu.Unlock()
+			return
 		}
+		remaining := session.Expires.Sub(now)
+		if remaining > 0 {
+			e.mu.Unlock()
+			e.scheduleViewExpiry(key, session, remaining)
+			return
+		}
+		delete(e.views, key)
 		e.mu.Unlock()
-		if expired {
-			e.disableViewComponents(session)
-		}
+		e.disableViewComponents(session)
 	})
 }
 
@@ -1311,7 +1368,7 @@ func modalComponents(language string, tracked *store.TrackedJob) []discordgo.Mes
 		trackingText("untitled", language, nil), 120))
 	company := escapeMarkdown(truncateText(tracked.Company,
 		trackingText("unknown_company", language, nil), 100))
-	prompt := "[" + trackingText("open_link", language, nil) + "](" + tracked.JobURL + ")\n\n" +
+	prompt := safeMarkdownLink(trackingText("open_link", language, nil), tracked.JobURL) + "\n\n" +
 		trackingText("applied_question", language, map[string]string{
 			"title": title, "company": company,
 		})
@@ -1532,16 +1589,74 @@ func rankingLines(rows []store.SniperRanking, language string) string {
 }
 
 func applicationLine(record store.ApplicationRecord, language string) string {
-	title := escapeMarkdown(truncateText(record.JobTitle,
-		trackingText("untitled", language, nil), 90))
+	title := truncateText(record.JobTitle,
+		trackingText("untitled", language, nil), 90)
 	company := escapeMarkdown(truncateText(record.Company,
 		trackingText("unknown_company", language, nil), 60))
 	portal := escapeMarkdown(truncateText(record.Source, "—", 30))
 	return fmt.Sprintf(
-		"%s [%s](%s) · %s · %s · %s",
-		formatClickedAt(record.ClickedAt), title, record.JobURL, company, portal,
-		statusText(record.Applied, language),
+		"%s %s · %s · %s · %s",
+		formatClickedAt(record.ClickedAt), safeMarkdownLink(title, record.JobURL),
+		company, portal, statusText(record.Applied, language),
 	)
+}
+
+var markdownLinkLabelEscaper = strings.NewReplacer(
+	`\`, `\\`,
+	"[", `\[`,
+	"]", `\]`,
+	"*", `\*`,
+	"_", `\_`,
+	"`", "\\`",
+	"~", `\~`,
+	"|", `\|`,
+)
+
+func unescapeEmbedMarkdown(value string) string {
+	if !strings.ContainsRune(value, '\\') {
+		return value
+	}
+	var out strings.Builder
+	out.Grow(len(value))
+	for i := 0; i < len(value); i++ {
+		if value[i] == '\\' && i+1 < len(value) {
+			switch value[i+1] {
+			case '\\', '[', ']', '*', '_', '`', '~', '|':
+				out.WriteByte(value[i+1])
+				i++
+				continue
+			}
+		}
+		out.WriteByte(value[i])
+	}
+	return out.String()
+}
+
+func safeMarkdownLink(label, rawURL string) string {
+	escapedLabel := markdownLinkLabelEscaper.Replace(label)
+	safeURL := sanitizeMarkdownURL(rawURL)
+	if safeURL == "" {
+		return escapedLabel
+	}
+	return "[" + escapedLabel + "](" + safeURL + ")"
+}
+
+func sanitizeMarkdownURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	parsed, err := url.Parse(trimmed)
+	if err != nil || (!strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https")) || parsed.Host == "" {
+		return ""
+	}
+	return strings.NewReplacer(
+		"(", "%28",
+		")", "%29",
+		"<", "%3C",
+		">", "%3E",
+		" ", "%20",
+		"\n", "",
+		"\r", "",
+		"\t", "",
+	).Replace(parsed.String())
 }
 
 func statusText(applied *bool, language string) string {

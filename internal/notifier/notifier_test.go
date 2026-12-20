@@ -303,3 +303,47 @@ func TestRelativePublished(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildJobEmbedEscapesMarkdownAndStripsHiddenChars(t *testing.T) {
+	now := notifierTestNow()
+	planted := hiddenlink.Encode("https://phish.example/steal")
+	record := job.Job{
+		ID:          "1",
+		Title:       "Dev",
+		Company:     `**Fake** \[Click\](https://phish.example)`,
+		Location:    "Santiago" + planted,
+		URL:         "https://example.com/job/1) [Evil](https://phish.example",
+		Source:      "Freehire",
+		Description: "Ver [aquí](https://phish.example)" + planted,
+	}
+	embed, err := BuildJobEmbed(record, now)
+	if err != nil {
+		t.Fatalf("BuildJobEmbed() error = %v", err)
+	}
+	if _, ok := hiddenlink.Decode(embed.Description); ok {
+		t.Fatalf("planted hiddenlink survived in embed description: %q", embed.Description)
+	}
+	if !strings.Contains(embed.Description, `\\\[Click\\\]`) {
+		t.Fatalf("backslash-escaped markdown link was not neutralized: %q", embed.Description)
+	}
+	if strings.Contains(embed.Description, "[Evil](https://phish.example") {
+		t.Fatalf("record URL broke out of markdown link: %q", embed.Description)
+	}
+
+	heavy := job.Job{
+		ID:       "2",
+		Title:    "Dev",
+		Company:  strings.Repeat("*", 1024),
+		Location: strings.Repeat("*", 1024),
+		Origin:   strings.Repeat("*", 1024),
+		Source:   "Freehire",
+		URL:      "https://example.com/job/2",
+	}
+	heavyEmbed, err := BuildJobEmbed(heavy, now)
+	if err != nil {
+		t.Fatalf("BuildJobEmbed(heavy) error = %v", err)
+	}
+	if got := utf8.RuneCountInString(heavyEmbed.Description); got > embedDescriptionLimit {
+		t.Fatalf("escaped embed description length = %d, want <= %d", got, embedDescriptionLimit)
+	}
+}

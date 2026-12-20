@@ -3,6 +3,7 @@ package matching
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/data"
@@ -250,6 +251,30 @@ func TestNewHonorsCanceledContext(t *testing.T) {
 	cancel()
 	if _, err := New(ctx); err == nil {
 		t.Fatal("New(canceled) error = nil, want an error")
+	}
+}
+
+func TestNegationHandlesLongUnpunctuatedDescriptions(t *testing.T) {
+	matcher := newTestMatcher(t)
+	longNegated := strings.Repeat("no python ", 3000)
+	if matcher.MatchesKeyword(job.Job{Title: "Ingeniero", Description: longNegated}, "python") {
+		t.Fatal("MatchesKeyword() = true for all-negated long description, want false")
+	}
+	truncatedPositive := strings.Repeat("word ", 6000) + "python"
+	if matcher.MatchesKeyword(job.Job{Title: "Ingeniero", Description: truncatedPositive}, "python") {
+		t.Fatal("MatchesKeyword() matched past maxMatchDescriptionRunes cap")
+	}
+	splitWord := strings.Repeat("x ", 9997) + "pythonista"
+	if matcher.MatchesKeyword(job.Job{Title: "Ingeniero", Description: splitWord}, "python") {
+		t.Fatal("MatchesKeyword() created false match by truncating 'pythonista' into 'python'")
+	}
+	splitCombining := strings.Repeat("x ", 9997) + "cafe\u0301teria"
+	if matcher.MatchesKeyword(job.Job{Title: "Ingeniero", Description: splitCombining}, "cafe") {
+		t.Fatal("MatchesKeyword() created false match across combining mark at truncation boundary")
+	}
+	punctInWindow := strings.Repeat("x", 1024) + ".no python"
+	if matcher.MatchesKeyword(job.Job{Title: "Ingeniero", Description: punctInWindow}, "python") {
+		t.Fatal("MatchesKeyword() missed negation after punctuation within lookback window")
 	}
 }
 

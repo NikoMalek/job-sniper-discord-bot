@@ -800,3 +800,51 @@ func TestFetchPostFallsBackWhenWorkerReturns405(t *testing.T) {
 		t.Fatalf("calls = worker %d fallback %d, want 1 and 1", workerCalls.Load(), fallbackCalls.Load())
 	}
 }
+
+func TestClientEnforcesMaxBodyBytes(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(strings.Repeat("a", 256)))
+	}))
+	defer server.Close()
+
+	client, _ := newTestClient(t, server, Options{
+		Source:       "Test",
+		MaxBodyBytes: 64,
+	})
+	retries := 0
+	if _, err := client.Fetch(context.Background(), Request{URL: server.URL, Retries: &retries}); err == nil {
+		t.Fatal("Fetch() error = nil, want body limit error")
+	}
+}
+
+func TestClientCheckRedirectBlocksUnsafeTargets(t *testing.T) {
+	client := NewClient(Options{
+		Source:     "LinkedIn",
+		ProxyHosts: []string{"www.linkedin.com", "cl.linkedin.com"},
+	})
+	initial, _ := http.NewRequest(http.MethodGet, "https://www.linkedin.com/jobs/view/1", nil)
+
+	tests := []struct {
+		name    string
+		target  string
+		wantErr bool
+	}{
+		{"same host https", "https://www.linkedin.com/jobs/view/2", false},
+		{"sibling allowed host", "https://cl.linkedin.com/jobs/view/2", false},
+		{"http downgrade", "http://www.linkedin.com/jobs/view/2", true},
+		{"external host", "https://evil.example/steal", true},
+		{"metadata ip", "https://169.254.169.254/latest/meta-data/", true},
+		{"private ip", "https://10.0.0.1/admin", true},
+		{"localhost", "https://localhost/secret", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req, _ := http.NewRequest(http.MethodGet, tt.target, nil)
+			err := client.checkRedirect(req, []*http.Request{initial})
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("checkRedirect(%q) err = %v, wantErr = %v", tt.target, err, tt.wantErr)
+			}
+		})
+	}
+}

@@ -550,6 +550,12 @@ func (a *Admin) AddLocation(ctx context.Context, guildID int64, value string) (R
 		)), nil
 	}
 	if _, err := a.store.AddLocation(ctx, guildID, intent.Label()); err != nil {
+		if errors.Is(err, store.ErrLimitReached) {
+			return textResponse(fmt.Sprintf(
+				"Ya tienes **%d** ubicaciones, el máximo permitido. Quita una con `/remove-location` antes de agregar otra.",
+				a.maxLocations,
+			)), nil
+		}
 		return Response{}, fmt.Errorf("add location: %w", err)
 	}
 	config, err = a.store.GetGuildConfig(ctx, guildID)
@@ -660,10 +666,31 @@ func (a *Admin) AddKeyword(ctx context.Context, guildID int64, value string) (Re
 	if len(keywords) == 0 {
 		return textResponse("Debes indicar al menos una palabra clave."), nil
 	}
+	config, err := a.store.GetGuildConfig(ctx, guildID)
+	if err != nil {
+		return Response{}, fmt.Errorf("read guild config: %w", err)
+	}
+	candidates := unique(keywords)
+	if remaining, exceeded := checkTermLimit(config.Keywords, candidates, store.MaxKeywordsPerGuild, strings.ToLower); exceeded {
+		return textResponse(fmt.Sprintf(
+			"Máximo **%d** palabras clave por servidor (ya tienes %d; puedes agregar %d más).",
+			store.MaxKeywordsPerGuild, len(config.Keywords), remaining,
+		)), nil
+	}
 	added := make([]string, 0)
-	for _, keyword := range unique(keywords) {
+	for _, keyword := range candidates {
 		ok, err := a.store.AddKeyword(ctx, guildID, keyword)
 		if err != nil {
+			if errors.Is(err, store.ErrLimitReached) {
+				limitMsg := fmt.Sprintf(
+					"Máximo **%d** palabras clave por servidor. Quita alguna con `/remove-keyword` antes de agregar otra.",
+					store.MaxKeywordsPerGuild,
+				)
+				if len(added) > 0 {
+					return textResponse(formatTermsWithSuffix("Palabras clave agregadas", added, limitMsg)), nil
+				}
+				return textResponse(limitMsg), nil
+			}
 			return Response{}, fmt.Errorf("add keyword: %w", err)
 		}
 		if ok {
@@ -671,7 +698,7 @@ func (a *Admin) AddKeyword(ctx context.Context, guildID int64, value string) (Re
 		}
 	}
 	if len(added) > 0 {
-		return textResponse(fmt.Sprintf("Palabras clave agregadas: **%s**.", strings.Join(added, ", "))), nil
+		return textResponse(formatTermsResponse("Palabras clave agregadas", added)), nil
 	}
 	return textResponse("Todas las palabras clave ya estaban configuradas."), nil
 }
@@ -728,8 +755,24 @@ func (a *Admin) AddBlacklistCompany(ctx context.Context, guildID int64, value st
 	if err != nil {
 		return textResponse(err.Error()), nil
 	}
+	config, err := a.store.GetGuildConfig(ctx, guildID)
+	if err != nil {
+		return Response{}, fmt.Errorf("read guild config: %w", err)
+	}
+	if _, exceeded := checkTermLimit(config.BlacklistedCompanies, []string{company}, store.MaxBlacklistedCompaniesPerGuild, strings.ToLower); exceeded {
+		return textResponse(fmt.Sprintf(
+			"Máximo **%d** empresas ignoradas por servidor. Quita alguna con `/remove-blacklist-company` antes de agregar otra.",
+			store.MaxBlacklistedCompaniesPerGuild,
+		)), nil
+	}
 	added, err := a.store.AddBlacklistedCompany(ctx, guildID, company)
 	if err != nil {
+		if errors.Is(err, store.ErrLimitReached) {
+			return textResponse(fmt.Sprintf(
+				"Máximo **%d** empresas ignoradas por servidor. Quita alguna con `/remove-blacklist-company` antes de agregar otra.",
+				store.MaxBlacklistedCompaniesPerGuild,
+			)), nil
+		}
 		return Response{}, fmt.Errorf("add blacklisted company: %w", err)
 	}
 	if added {
@@ -788,15 +831,30 @@ func (a *Admin) AddBlacklistKeyword(ctx context.Context, guildID int64, value st
 		return textResponse("Debes indicar al menos una palabra clave para excluir."), nil
 	}
 	expanded, autoAliases := a.matcher.ExpandBlacklistKeywords(keywords, includeAliases)
+	config, err := a.store.GetGuildConfig(ctx, guildID)
+	if err != nil {
+		return Response{}, fmt.Errorf("read guild config: %w", err)
+	}
+	if remaining, exceeded := checkTermLimit(config.BlacklistedKeywords, expanded, store.MaxBlacklistedKeywordsPerGuild, strings.ToLower); exceeded {
+		return textResponse(fmt.Sprintf(
+			"Máximo **%d** palabras excluidas por servidor (ya tienes %d; puedes agregar %d más).",
+			store.MaxBlacklistedKeywordsPerGuild, len(config.BlacklistedKeywords), remaining,
+		)), nil
+	}
 	autoSet := make(map[string]struct{}, len(autoAliases))
 	for _, alias := range autoAliases {
 		autoSet[alias] = struct{}{}
 	}
 	addedMain := make([]string, 0)
 	addedAliases := make([]string, 0)
+	hitLimit := false
 	for _, keyword := range expanded {
 		added, err := a.store.AddBlacklistedKeyword(ctx, guildID, keyword)
 		if err != nil {
+			if errors.Is(err, store.ErrLimitReached) {
+				hitLimit = true
+				break
+			}
 			return Response{}, fmt.Errorf("add blacklisted keyword: %w", err)
 		}
 		if !added {
@@ -808,7 +866,7 @@ func (a *Admin) AddBlacklistKeyword(ctx context.Context, guildID int64, value st
 			addedMain = append(addedMain, keyword)
 		}
 	}
-	parts := make([]string, 0, 2)
+	parts := make([]string, 0, 3)
 	if len(addedMain) > 0 {
 		parts = append(parts, fmt.Sprintf(
 			"Palabras excluidas en títulos agregadas: **%s**.", strings.Join(addedMain, ", "),
@@ -819,10 +877,32 @@ func (a *Admin) AddBlacklistKeyword(ctx context.Context, guildID int64, value st
 			"Alias comunes incluidos automáticamente: **%s**.", strings.Join(addedAliases, ", "),
 		))
 	}
+	limitMsg := ""
+	if hitLimit {
+		limitMsg = fmt.Sprintf(
+			"Máximo **%d** palabras excluidas por servidor. Quita alguna con `/remove-blacklist-keyword` antes de agregar otra.",
+			store.MaxBlacklistedKeywordsPerGuild,
+		)
+		parts = append(parts, limitMsg)
+	}
 	if len(parts) == 0 {
 		parts = append(parts, "Todas esas palabras ya estaban en la lista de exclusión.")
 	}
-	return textResponse(strings.Join(parts, "\n")), nil
+	content := strings.Join(parts, "\n")
+	if utf8.RuneCountInString(content) > maxDiscordContentRunes {
+		compact := make([]string, 0, 3)
+		if len(addedMain) > 0 {
+			compact = append(compact, fmt.Sprintf("Palabras excluidas en títulos agregadas: **%d**.", len(addedMain)))
+		}
+		if len(addedAliases) > 0 {
+			compact = append(compact, fmt.Sprintf("Alias comunes incluidos automáticamente: **%d**.", len(addedAliases)))
+		}
+		if limitMsg != "" {
+			compact = append(compact, limitMsg)
+		}
+		content = strings.Join(compact, "\n")
+	}
+	return textResponse(content), nil
 }
 
 // RemoveBlacklistKeyword removes comma-separated excluded words.
@@ -885,10 +965,31 @@ func (a *Admin) AddBlacklistOrigin(ctx context.Context, guildID int64, value str
 	if len(origins) == 0 {
 		return textResponse("Debes indicar al menos un origen válido para excluir (ej. whatjobs, reddit, social)."), nil
 	}
-	added := make([]string, 0, len(origins))
-	for _, origin := range unique(origins) {
+	config, err := a.store.GetGuildConfig(ctx, guildID)
+	if err != nil {
+		return Response{}, fmt.Errorf("read guild config: %w", err)
+	}
+	candidates := unique(origins)
+	if remaining, exceeded := checkTermLimit(config.BlacklistedOrigins, candidates, store.MaxBlacklistedOriginsPerGuild, strings.ToLower); exceeded {
+		return textResponse(fmt.Sprintf(
+			"Máximo **%d** orígenes ignorados por servidor (ya tienes %d; puedes agregar %d más).",
+			store.MaxBlacklistedOriginsPerGuild, len(config.BlacklistedOrigins), remaining,
+		)), nil
+	}
+	added := make([]string, 0, len(candidates))
+	for _, origin := range candidates {
 		ok, err := a.store.AddBlacklistedOrigin(ctx, guildID, origin)
 		if err != nil {
+			if errors.Is(err, store.ErrLimitReached) {
+				limitMsg := fmt.Sprintf(
+					"Máximo **%d** orígenes ignorados por servidor. Quita alguno con `/remove-blacklist-origin` antes de agregar otro.",
+					store.MaxBlacklistedOriginsPerGuild,
+				)
+				if len(added) > 0 {
+					return textResponse(formatTermsWithSuffix("Orígenes ignorados agregados", added, limitMsg)), nil
+				}
+				return textResponse(limitMsg), nil
+			}
 			return Response{}, fmt.Errorf("add blacklisted origin: %w", err)
 		}
 		if ok {
@@ -1302,12 +1403,44 @@ type configListSection struct {
 	empty string
 }
 
+func checkTermLimit(existing, candidates []string, limit int, fold func(string) string) (int, bool) {
+	known := make(map[string]struct{}, len(existing))
+	for _, term := range existing {
+		known[fold(strings.TrimSpace(term))] = struct{}{}
+	}
+	pending := 0
+	for _, term := range candidates {
+		key := fold(strings.TrimSpace(term))
+		if _, ok := known[key]; ok {
+			continue
+		}
+		known[key] = struct{}{}
+		pending++
+	}
+	remaining := limit - len(existing)
+	if remaining < 0 {
+		remaining = 0
+	}
+	return remaining, len(existing)+pending > limit
+}
+
 func formatTermsResponse(prefix string, terms []string) string {
+	return formatTermsWithSuffix(prefix, terms, "")
+}
+
+func formatTermsWithSuffix(prefix string, terms []string, suffix string) string {
 	content := fmt.Sprintf("%s: **%s**.", prefix, strings.Join(terms, ", "))
+	if suffix != "" {
+		content += "\n" + suffix
+	}
 	if utf8.RuneCountInString(content) <= maxDiscordContentRunes {
 		return content
 	}
-	return fmt.Sprintf("%s: **%d**.", prefix, len(terms))
+	compact := fmt.Sprintf("%s: **%d**.", prefix, len(terms))
+	if suffix != "" {
+		compact += "\n" + suffix
+	}
+	return compact
 }
 
 func fitConfigSummary(parts []string, sections []configListSection) string {

@@ -117,7 +117,7 @@ func (m *Monitor) deliver(
 	if config.ChannelID == nil {
 		return nil
 	}
-	normalAvailable, err := m.channels.ResolveChannel(ctx, *config.ChannelID)
+	normalAvailable, err := m.resolveChannel(ctx, config.GuildID, *config.ChannelID)
 	normalChannelID := ""
 	if err == nil && normalAvailable {
 		normalChannelID = strconv.FormatInt(*config.ChannelID, 10)
@@ -441,7 +441,7 @@ func (m *Monitor) roleDeliveries(
 			channelID = strconv.FormatInt(*dedicated, 10)
 			available, cached := availableChannels[channelID]
 			if !cached {
-				resolved, resolveErr := m.channels.ResolveChannel(ctx, *dedicated)
+				resolved, resolveErr := m.resolveChannel(ctx, guildID, *dedicated)
 				if resolveErr != nil {
 					m.log.Warn(fmt.Sprintf(
 						"Role alert channel %s is unavailable: %v", channelLabel(*dedicated), resolveErr,

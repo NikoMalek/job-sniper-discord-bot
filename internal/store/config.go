@@ -194,20 +194,59 @@ func (s *Store) GetLocations(ctx context.Context, guildID int64) ([]string, erro
 		WHERE guild_id = ? ORDER BY position, id`, guildID)
 }
 
-// AddLocation appends a location and reports whether it was newly inserted.
+// AddLocation appends a location atomically up to MaxLocationsPerGuild and
+// reports whether it was newly inserted.
 func (s *Store) AddLocation(ctx context.Context, guildID int64, location string) (bool, error) {
 	if err := s.ensureGuild(ctx, guildID); err != nil {
 		return false, err
 	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin add location: %w", err)
+	}
+	defer tx.Rollback()
+
+	var exists int
+	if err := tx.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM guild_locations WHERE guild_id = ? AND location = ?",
+		guildID, location,
+	).Scan(&exists); err != nil {
+		return false, fmt.Errorf("check existing location: %w", err)
+	}
+	if exists > 0 {
+		return false, nil
+	}
+
+	var count int
+	if err := tx.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM guild_locations WHERE guild_id = ?", guildID,
+	).Scan(&count); err != nil {
+		return false, fmt.Errorf("count guild locations: %w", err)
+	}
+	if count >= MaxLocationsPerGuild {
+		return false, ErrLimitReached
+	}
+
 	position := 0
-	if err := s.db.QueryRowContext(ctx,
+	if err := tx.QueryRowContext(ctx,
 		"SELECT COALESCE(MAX(position), -1) + 1 FROM guild_locations WHERE guild_id = ?", guildID,
 	).Scan(&position); err != nil {
 		return false, fmt.Errorf("read next location position: %w", err)
 	}
-	return s.changed(ctx, `
+	result, err := tx.ExecContext(ctx, `
 		INSERT OR IGNORE INTO guild_locations (guild_id, position, location)
 		VALUES (?, ?, ?)`, guildID, position, location)
+	if err != nil {
+		return false, fmt.Errorf("insert location: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("location rows affected: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit add location: %w", err)
+	}
+	return affected > 0, nil
 }
 
 // RemoveLocation removes one location and renumbers the remaining ones.
@@ -293,14 +332,60 @@ func queryOptionalString(ctx context.Context, tx *sql.Tx, query string, args ...
 	return &value.String, nil
 }
 
-// AddKeyword stores a lowercased keyword for a guild.
-func (s *Store) AddKeyword(ctx context.Context, guildID int64, keyword string) (bool, error) {
+func (s *Store) addBoundedTerm(
+	ctx context.Context, guildID int64, table, column, term string, limit int, caseInsensitive bool,
+) (bool, error) {
 	if err := s.ensureGuild(ctx, guildID); err != nil {
 		return false, err
 	}
-	return s.changed(ctx,
-		"INSERT OR IGNORE INTO guild_keywords (guild_id, keyword) VALUES (?, ?)",
-		guildID, lowerTerm(keyword))
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin add %s: %w", column, err)
+	}
+	defer tx.Rollback()
+
+	existsQuery := fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE guild_id = ? AND %s = ?", table, column)
+	if caseInsensitive {
+		existsQuery = fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE guild_id = ? AND lower(%s) = lower(?)", table, column)
+	}
+	var exists int
+	if err := tx.QueryRowContext(ctx, existsQuery, guildID, term).Scan(&exists); err != nil {
+		return false, fmt.Errorf("check existing %s: %w", column, err)
+	}
+	if exists > 0 {
+		return false, nil
+	}
+
+	var count int
+	countQuery := fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE guild_id = ?", table)
+	if err := tx.QueryRowContext(ctx, countQuery, guildID).Scan(&count); err != nil {
+		return false, fmt.Errorf("count %s: %w", table, err)
+	}
+	if count >= limit {
+		return false, ErrLimitReached
+	}
+
+	insertQuery := fmt.Sprintf("INSERT OR IGNORE INTO %s (guild_id, %s) VALUES (?, ?)", table, column)
+	result, err := tx.ExecContext(ctx, insertQuery, guildID, term)
+	if err != nil {
+		return false, fmt.Errorf("insert %s: %w", column, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("%s rows affected: %w", column, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit add %s: %w", column, err)
+	}
+	return affected > 0, nil
+}
+
+// AddKeyword stores a lowercased keyword for a guild up to MaxKeywordsPerGuild.
+func (s *Store) AddKeyword(ctx context.Context, guildID int64, keyword string) (bool, error) {
+	return s.addBoundedTerm(
+		ctx, guildID, "guild_keywords", "keyword",
+		lowerTerm(keyword), MaxKeywordsPerGuild, false,
+	)
 }
 
 // RemoveKeyword deletes a lowercased keyword from a guild.
@@ -312,15 +397,10 @@ func (s *Store) RemoveKeyword(ctx context.Context, guildID int64, keyword string
 
 // AddBlacklistedCompany stores a lowercased blocked company for a guild.
 func (s *Store) AddBlacklistedCompany(ctx context.Context, guildID int64, company string) (bool, error) {
-	if err := s.ensureGuild(ctx, guildID); err != nil {
-		return false, err
-	}
-	return s.changed(ctx, `
-		INSERT INTO guild_blacklisted_companies (guild_id, company)
-		SELECT ?, ? WHERE NOT EXISTS (
-			SELECT 1 FROM guild_blacklisted_companies
-			WHERE guild_id = ? AND lower(company) = lower(?))`,
-		guildID, lowerTerm(company), guildID, lowerTerm(company))
+	return s.addBoundedTerm(
+		ctx, guildID, "guild_blacklisted_companies", "company",
+		lowerTerm(company), MaxBlacklistedCompaniesPerGuild, true,
+	)
 }
 
 // RemoveBlacklistedCompany deletes a blocked company case-insensitively.
@@ -333,15 +413,10 @@ func (s *Store) RemoveBlacklistedCompany(ctx context.Context, guildID int64, com
 
 // AddBlacklistedKeyword stores a lowercased blocked keyword for a guild.
 func (s *Store) AddBlacklistedKeyword(ctx context.Context, guildID int64, keyword string) (bool, error) {
-	if err := s.ensureGuild(ctx, guildID); err != nil {
-		return false, err
-	}
-	return s.changed(ctx, `
-		INSERT INTO guild_blacklisted_keywords (guild_id, keyword)
-		SELECT ?, ? WHERE NOT EXISTS (
-			SELECT 1 FROM guild_blacklisted_keywords
-			WHERE guild_id = ? AND keyword = ?)`,
-		guildID, lowerTerm(keyword), guildID, lowerTerm(keyword))
+	return s.addBoundedTerm(
+		ctx, guildID, "guild_blacklisted_keywords", "keyword",
+		lowerTerm(keyword), MaxBlacklistedKeywordsPerGuild, false,
+	)
 }
 
 // RemoveBlacklistedKeyword deletes a lowercased blocked keyword from a guild.
@@ -353,16 +428,10 @@ func (s *Store) RemoveBlacklistedKeyword(ctx context.Context, guildID int64, key
 
 // AddBlacklistedOrigin stores a lowercased blocked origin for a guild.
 func (s *Store) AddBlacklistedOrigin(ctx context.Context, guildID int64, origin string) (bool, error) {
-	if err := s.ensureGuild(ctx, guildID); err != nil {
-		return false, err
-	}
-	normalized := lowerTerm(origin)
-	return s.changed(ctx, `
-		INSERT INTO guild_blacklisted_origins (guild_id, origin)
-		SELECT ?, ? WHERE NOT EXISTS (
-			SELECT 1 FROM guild_blacklisted_origins
-			WHERE guild_id = ? AND origin = ?)`,
-		guildID, normalized, guildID, normalized)
+	return s.addBoundedTerm(
+		ctx, guildID, "guild_blacklisted_origins", "origin",
+		lowerTerm(origin), MaxBlacklistedOriginsPerGuild, false,
+	)
 }
 
 // RemoveBlacklistedOrigin deletes a lowercased blocked origin from a guild.

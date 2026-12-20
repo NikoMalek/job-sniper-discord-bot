@@ -80,6 +80,15 @@ function isAllowedHost(host, allowed) {
   });
 }
 
+async function tokensEqual(provided, expected) {
+  const encoder = new TextEncoder();
+  const [a, b] = await Promise.all([
+    crypto.subtle.digest("SHA-256", encoder.encode(provided || "")),
+    crypto.subtle.digest("SHA-256", encoder.encode(expected)),
+  ]);
+  return crypto.subtle.timingSafeEqual(a, b);
+}
+
 export default {
   async fetch(request, env) {
     if (request.method !== "GET" && request.method !== "POST") {
@@ -97,7 +106,7 @@ export default {
     if (!expected) {
       return text(500, "PROXY_TOKEN is not configured");
     }
-    if (request.headers.get("x-proxy-token") !== expected) {
+    if (!(await tokensEqual(request.headers.get("x-proxy-token"), expected))) {
       return text(403, "forbidden");
     }
 

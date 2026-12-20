@@ -12,6 +12,9 @@ const (
 	negationMaxGap = 6
 	// A single-word negator must be immediately next to the keyword.
 	directNegationGap = 1
+	// negationMaxLookbackBytes bounds backward sentence scanning per occurrence
+	// so long texts without punctuation stay O(1) per match.
+	negationMaxLookbackBytes = 1024
 )
 
 // negationFilter discards keyword occurrences whose closest governing cue is
@@ -125,11 +128,24 @@ func lastCue(text string, cues []string) (cueMatch, bool) {
 }
 
 func sentencePrefix(normalizedText string, termStart int) string {
-	start := 0
-	for index := 0; index < termStart; index++ {
+	lowerBound := 0
+	if termStart > negationMaxLookbackBytes {
+		lowerBound = termStart - negationMaxLookbackBytes
+	}
+	for index := termStart - 1; index >= lowerBound; index-- {
 		switch normalizedText[index] {
 		case '.', '!', '?', ';':
-			start = index + 1
+			return normalizedText[index+1 : termStart]
+		}
+	}
+	start := lowerBound
+	if start > 0 {
+		// Advance to the next whitespace boundary so we never split a UTF-8 rune or cue word.
+		for start < termStart && normalizedText[start] != ' ' {
+			start++
+		}
+		for start < termStart && normalizedText[start] == ' ' {
+			start++
 		}
 	}
 	return normalizedText[start:termStart]
