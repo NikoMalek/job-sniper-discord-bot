@@ -29,7 +29,7 @@ jobs:
         run: sha256sum pi-proxy-linux-arm64 > pi-proxy-linux-arm64.sha256
 
       - name: publish release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name == 'main' && 'proxy-latest' || 'proxy-dev' }}
           name: ${{ github.ref_name == 'main' && 'proxy-latest' || 'proxy-dev' }}
@@ -41,9 +41,11 @@ jobs:
             pi-proxy-linux-arm64.sha256
 
       - name: Connect to Tailscale
-        uses: tailscale/github-action@v2
+        uses: tailscale/github-action@v3
         with:
-          authkey: ${{ secrets.TS_AUTHKEY }}
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
 
       - name: Trigger update on Raspberry Pi
         env:
