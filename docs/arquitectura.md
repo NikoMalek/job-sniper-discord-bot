@@ -73,6 +73,19 @@ incrementales idempotentes: columnas nuevas en `guild_configs`, renombrado
 - `guild_role_alert_settings`: canal opcional de los avisos por rol; si no hay fila, se usa `guild_configs.channel_id`.
 - `guild_role_alerts` y `guild_role_alert_keywords`: una regla por `role_id` (con `active` para roles desaparecidos) y hasta 10 keywords normalizadas por regla, con unicidad por servidor/rol.
 
+El módulo de matching de CVs (migraciones idempotentes en `internal/store/matching_schema.go`,
+acceso en `internal/store/matching.go`) agrega:
+
+- `user_cv`: un CV procesado por usuario (`discord_user_id` único, `cv_id` estable entre reemplazos), con `cv_hash`, `profile_json`, `profile_line`, `keywords_json`, `pages` y el contador diario de subidas (`uploads_day`, `uploads_today`; tope 3/día). El PDF no se persiste.
+- `guild_cv`: activación de un CV en un servidor (`active`) con `min_match` por defecto 4 y límite `max_cvs` al activar.
+- `guild_plan`: plan del servidor (`plan`, `max_cvs`, `max_offers_day`, `monthly_budget_usd`) y `mode` (`ai` | `keywords_only`).
+- `eval_cache`: puntajes de compatibilidad en caché por `(offer_hash, cv_hash, prompt_version)` con vigencia por TTL y limpieza periódica.
+- `alerts_sent`: alertas enviadas por `(guild_id, cv_id, offer_hash)` para evitar duplicados.
+- `usage_log`: contabilidad de llamadas a proveedores (tokens, costo, latencia, `ok`, `guild_id` opcional); costo mensual por servidor y global calculado por rango de mes en America/Santiago.
+- `provider_state`: circuit breaker por proveedor (`cooldown_until`, `last_error`, `fail_count`).
+- `daily_counters`: ofertas diarias enviadas a la IA por servidor, con `day` en America/Santiago.
+- `byok_key`: API key propia cifrada (ciphertext + nonce) con proveedor elegido explícitamente (`gemini`, `anthropic`, `openai`, `deepseek`, `custom`) y `supports_pdf`.
+
 ## Zona experimental
 
 Por servidor, activable con `/experimental accion:activar`. Al activarla, el bot

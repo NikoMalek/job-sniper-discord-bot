@@ -172,6 +172,9 @@ func (s *Store) Initialize(ctx context.Context) error {
 	if _, err := tx.ExecContext(ctx, schemaDDL); err != nil {
 		return fmt.Errorf("apply schema: %w", err)
 	}
+	if err := applyMatchingSchema(ctx, tx); err != nil {
+		return err
+	}
 	if err := migrateGuildColumns(ctx, tx); err != nil {
 		return err
 	}
