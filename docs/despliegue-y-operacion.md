@@ -2,7 +2,7 @@
 
 ## Docker
 
-El `Dockerfile` hace un build multi-stage: compila con `golang:1.27-alpine` y
+El `Dockerfile` hace un build multi-stage: compila con `golang:1.27.5-alpine` y
 `CGO_ENABLED=0` (binario estático, `-trimpath -ldflags="-s -w"`) y copia solo el
 binario a una imagen final `gcr.io/distroless/static-debian12`. No incluye `worker/`,
 `site/` ni la documentación (ver `.dockerignore`).
