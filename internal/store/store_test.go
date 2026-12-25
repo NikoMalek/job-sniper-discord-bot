@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -543,5 +545,32 @@ func TestCleanupUsesDefaultRetention(t *testing.T) {
 	}
 	if _, err := store.CleanupNotifiedJobs(ctx, 25.0, 26.0); err == nil {
 		t.Fatal("CleanupNotifiedJobs() with two hours arguments error = nil, want an error")
+	}
+}
+
+func TestStoreEnforcesPerGuildLimits(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+
+	for i := 0; i < MaxLocationsPerGuild; i++ {
+		loc := fmt.Sprintf("City %d, Chile", i)
+		added, err := st.AddLocation(ctx, guild, loc)
+		if err != nil || !added {
+			t.Fatalf("AddLocation(%d) = %v, %v, want true, nil", i, added, err)
+		}
+	}
+	if _, err := st.AddLocation(ctx, guild, "Extra City, Chile"); !errors.Is(err, ErrLimitReached) {
+		t.Fatalf("AddLocation(over limit) error = %v, want ErrLimitReached", err)
+	}
+
+	for i := 0; i < MaxKeywordsPerGuild; i++ {
+		kw := fmt.Sprintf("kw%02d", i)
+		added, err := st.AddKeyword(ctx, guild, kw)
+		if err != nil || !added {
+			t.Fatalf("AddKeyword(%d) = %v, %v, want true, nil", i, added, err)
+		}
+	}
+	if _, err := st.AddKeyword(ctx, guild, "extra-kw"); !errors.Is(err, ErrLimitReached) {
+		t.Fatalf("AddKeyword(over limit) error = %v, want ErrLimitReached", err)
 	}
 }

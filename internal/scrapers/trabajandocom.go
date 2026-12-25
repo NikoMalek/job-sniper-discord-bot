@@ -993,27 +993,100 @@ func cleanTrabajandoLogo(raw string) string {
 	return resolved.String()
 }
 
+const (
+	trabajandoMaxRawHTMLBytes  = 200_000
+	trabajandoMaxDescRunes     = 20_000
+	trabajandoMaxHTMLWalkDepth = 64
+)
+
 func trabajandoHTMLText(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return ""
 	}
+	if len(trimmed) > trabajandoMaxRawHTMLBytes {
+		trimmed = truncateUTF8Bytes(trimmed, trabajandoMaxRawHTMLBytes)
+	}
 	unescaped := html.UnescapeString(trimmed)
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader("<div>" + unescaped + "</div>"))
 	if err != nil {
-		return cleanWhitespace(unescaped)
+		return truncateRunesCap(cleanWhitespace(unescaped), trabajandoMaxDescRunes)
 	}
 	doc.Find("script, style, noscript").Remove()
-	lines := make([]string, 0)
-	doc.Find("p, li").Each(func(_ int, sel *goquery.Selection) {
-		if text := cleanWhitespace(sel.Text()); text != "" {
+	var (
+		lines   []string
+		current strings.Builder
+	)
+	flush := func() {
+		if text := cleanWhitespace(current.String()); text != "" {
 			lines = append(lines, text)
 		}
-	})
-	if len(lines) > 0 {
-		return strings.Join(lines, "\n")
+		current.Reset()
 	}
-	return cleanWhitespace(doc.Text())
+	trabajandoCollectText(doc.Selection, &lines, &current, flush, 0)
+	flush()
+	if len(lines) > 0 {
+		return truncateRunesCap(strings.Join(lines, "\n"), trabajandoMaxDescRunes)
+	}
+	return truncateRunesCap(cleanWhitespace(doc.Text()), trabajandoMaxDescRunes)
+}
+
+func trabajandoCollectText(
+	selection *goquery.Selection,
+	lines *[]string,
+	current *strings.Builder,
+	flush func(),
+	depth int,
+) {
+	if selection == nil || depth > trabajandoMaxHTMLWalkDepth {
+		return
+	}
+	selection.Contents().Each(func(_ int, child *goquery.Selection) {
+		switch goquery.NodeName(child) {
+		case "#text":
+			if text := child.Text(); text != "" {
+				current.WriteString(text)
+			}
+		case "#comment":
+			return
+		case "br":
+			flush()
+		case "p", "li", "div", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6":
+			flush()
+			trabajandoCollectText(child, lines, current, flush, depth+1)
+			flush()
+		default:
+			trabajandoCollectText(child, lines, current, flush, depth+1)
+		}
+	})
+}
+
+func truncateUTF8Bytes(value string, maxBytes int) string {
+	if maxBytes <= 0 || len(value) <= maxBytes {
+		return value
+	}
+	cut := 0
+	for index := range value {
+		if index > maxBytes {
+			break
+		}
+		cut = index
+	}
+	return value[:cut]
+}
+
+func truncateRunesCap(value string, limit int) string {
+	if limit <= 0 || len(value) <= limit {
+		return value
+	}
+	count := 0
+	for index := range value {
+		if count == limit {
+			return value[:index]
+		}
+		count++
+	}
+	return value
 }
 
 func cleanWhitespace(value string) string {

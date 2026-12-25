@@ -3,6 +3,7 @@ package notifier
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -27,9 +28,9 @@ const (
 )
 
 var prefetchLogoHosts = map[string]struct{}{
-	"ii.ct-stc.com":   {},
-	"firstjob.me":     {},
-	"www.firstjob.me": {},
+	"ii.ct-stc.com":    {},
+	"firstjob.me":      {},
+	"www.firstjob.me":  {},
 	"logo.freehire.me": {},
 }
 
@@ -173,6 +174,15 @@ func NewLogoFetcher() LogoFetcher {
 		client: &http.Client{
 			Transport: transport,
 			Timeout:   LogoConnectTimeout + LogoReadTimeout,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 5 {
+					return errors.New("stopped after 5 logo redirects")
+				}
+				if req.URL == nil || !ShouldPrefetchLogo(req.URL.String()) {
+					return errors.New("logo redirect target not allowed")
+				}
+				return nil
+			},
 		},
 		maxBytes: LogoMaxBytes,
 	}

@@ -3,6 +3,7 @@
 package hiddenlink
 
 import (
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -13,9 +14,10 @@ const (
 	fence = "\u200d\u200d\u200d"
 )
 
-// Formato anterior ([⠀](url)); se mantiene solo para leer avisos ya enviados.
+// Formato anterior ([⠀](url)); se mantiene solo para leer avisos ya enviados
+// y únicamente al final del texto para impedir suplantaciones en la descripción.
 var maskedPattern = regexp.MustCompile(
-	`\[[` + string(zero) + "\u2800" + `]\]\((https?://[^)\s]+)\)`,
+	`\[[` + string(zero) + "\u2800" + `]\]\((https?://[^)\s]+)\)\s*$`,
 )
 
 // Encode returns an invisible, non-clickable block carrying raw.
@@ -40,20 +42,22 @@ func Decode(text string) (string, bool) {
 	if raw, ok := decodeInvisible(text); ok {
 		return raw, true
 	}
-	if match := maskedPattern.FindStringSubmatch(text); match != nil {
+	if match := maskedPattern.FindStringSubmatch(text); match != nil && isValidHiddenURL(match[1]) {
 		return match[1], true
 	}
 	return "", false
 }
 
 func decodeInvisible(text string) (string, bool) {
-	end := strings.LastIndex(text, fence)
-	if end < 0 {
+	if !strings.HasSuffix(text, fence) {
 		return "", false
 	}
-	head := text[:end]
+	head := text[:len(text)-len(fence)]
 	start := strings.LastIndex(head, fence)
 	if start < 0 {
+		return "", false
+	}
+	if strings.Contains(head[:start], fence) {
 		return "", false
 	}
 	bits := []rune(head[start+len(fence):])
@@ -76,8 +80,22 @@ func decodeInvisible(text string) (string, bool) {
 		decoded = append(decoded, value)
 	}
 	raw := string(decoded)
-	if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
+	if !isValidHiddenURL(raw) {
 		return "", false
 	}
 	return raw, true
+}
+
+func isValidHiddenURL(raw string) bool {
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n") {
+		return false
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	if !strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https") {
+		return false
+	}
+	return parsed.Host != ""
 }

@@ -35,6 +35,8 @@ const (
 	DefaultConnectTimeout = 5 * time.Second
 	// DefaultTransportFailureLimit opens the circuit after consecutive failures.
 	DefaultTransportFailureLimit = 3
+	// DefaultMaxBodyBytes bounds any single HTTP response read into memory.
+	DefaultMaxBodyBytes int64 = 10 << 20
 )
 
 var (
@@ -126,6 +128,7 @@ type Options struct {
 	RequestTimeout        time.Duration
 	ConnectTimeout        time.Duration
 	TransportFailureLimit int
+	MaxBodyBytes          int64
 	LookupEnv             func(string) (string, bool)
 	Sleep                 func(context.Context, time.Duration) error
 	Random                func() float64
@@ -170,11 +173,100 @@ func NewClient(options Options) *Client {
 			ResponseHeaderTimeout: normalized.RequestTimeout,
 		}
 		client.httpClient = &http.Client{
-			Transport: transport,
-			Timeout:   normalized.RequestTimeout,
+			Transport:     transport,
+			Timeout:       normalized.RequestTimeout,
+			CheckRedirect: client.checkRedirect,
 		}
 	}
 	return client
+}
+
+func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if req.URL == nil {
+		return errors.New("invalid redirect URL")
+	}
+	scheme := strings.ToLower(req.URL.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("redirect scheme %q not allowed", req.URL.Scheme)
+	}
+	targetHost := strings.ToLower(req.URL.Hostname())
+	if targetHost == "" {
+		return errors.New("redirect URL has empty host")
+	}
+	if len(via) == 0 || via[0].URL == nil {
+		return nil
+	}
+	initialURL := via[0].URL
+	initialHost := strings.ToLower(initialURL.Hostname())
+	if strings.EqualFold(initialURL.Scheme, "https") && scheme != "https" {
+		return errors.New("redirect from https to non-https not allowed")
+	}
+	if isLoopbackHost(initialHost) {
+		return nil
+	}
+	if isBlockedRedirectHost(targetHost) {
+		return fmt.Errorf("redirect to private or loopback host %q not allowed", targetHost)
+	}
+	if c.isConfiguredProxyHost(initialHost) {
+		if targetHost != initialHost {
+			return fmt.Errorf("proxy redirect to external host %q not allowed", targetHost)
+		}
+		return nil
+	}
+	if targetHost == initialHost {
+		return nil
+	}
+	if _, ok := c.options.proxyHosts[targetHost]; ok {
+		return nil
+	}
+	if isComputrabajoHost(initialURL.String()) && isComputrabajoHost(req.URL.String()) {
+		return nil
+	}
+	if isLinkedInDomain(initialHost) && isLinkedInDomain(targetHost) {
+		return nil
+	}
+	return fmt.Errorf("redirect host %q not allowed", targetHost)
+}
+
+func (c *Client) isConfiguredProxyHost(host string) bool {
+	for _, base := range []string{c.proxyBase(), strings.TrimRight(c.env("FALLBACK_PROXY_URL"), "/")} {
+		if base == "" {
+			continue
+		}
+		if parsed, err := url.Parse(base); err == nil && strings.EqualFold(parsed.Hostname(), host) {
+			return true
+		}
+	}
+	return false
+}
+
+func isLoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
+func isBlockedRedirectHost(host string) bool {
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
+}
+
+func isLinkedInDomain(host string) bool {
+	return host == "linkedin.com" || strings.HasSuffix(host, ".linkedin.com")
 }
 
 func normalizeOptions(options Options) clientOptions {
@@ -204,6 +296,9 @@ func normalizeOptions(options Options) clientOptions {
 	}
 	if options.TransportFailureLimit <= 0 {
 		options.TransportFailureLimit = DefaultTransportFailureLimit
+	}
+	if options.MaxBodyBytes <= 0 {
+		options.MaxBodyBytes = DefaultMaxBodyBytes
 	}
 
 	hosts := make(map[string]struct{}, len(options.ProxyHosts))
@@ -616,9 +711,13 @@ func (c *Client) do(
 	}
 	defer response.Body.Close()
 
-	body, err := io.ReadAll(response.Body)
+	limit := c.options.MaxBodyBytes
+	body, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil {
 		return nil, fmt.Errorf("read response body: %w", err)
+	}
+	if int64(len(body)) > limit {
+		return nil, fmt.Errorf("read response body: exceeds %d byte limit", limit)
 	}
 	finalURL := rawURL
 	if response.Request != nil && response.Request.URL != nil {

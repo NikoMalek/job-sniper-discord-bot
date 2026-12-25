@@ -25,6 +25,14 @@ func NewDiscordChannelResolver(session *discordgo.Session) *DiscordChannelResolv
 func (r *DiscordChannelResolver) ResolveChannel(
 	ctx context.Context, channelID int64,
 ) (bool, error) {
+	return r.ResolveChannelForGuild(ctx, 0, channelID)
+}
+
+// ResolveChannelForGuild reports whether a configured channel can receive
+// messages and, when guildID is non-zero, belongs to that guild.
+func (r *DiscordChannelResolver) ResolveChannelForGuild(
+	ctx context.Context, guildID, channelID int64,
+) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -48,6 +56,10 @@ func (r *DiscordChannelResolver) ResolveChannel(
 	}
 	if err := ctx.Err(); err != nil {
 		return false, err
+	}
+	if guildID != 0 && parseSnowflake(channel.GuildID) != guildID {
+		slog.Warn(fmt.Sprintf("Configured channel %s does not belong to guild %d", id, guildID))
+		return false, nil
 	}
 	if !MessageableChannelType(channel.Type) {
 		slog.Warn(fmt.Sprintf("Configured channel %s cannot receive messages", id))

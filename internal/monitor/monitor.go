@@ -472,13 +472,24 @@ func (m *Monitor) scheduleGuild(ctx context.Context, config store.GuildMonitorCo
 	}
 }
 
+type guildChannelResolver interface {
+	ResolveChannelForGuild(ctx context.Context, guildID, channelID int64) (bool, error)
+}
+
+func (m *Monitor) resolveChannel(ctx context.Context, guildID, channelID int64) (bool, error) {
+	if resolver, ok := m.channels.(guildChannelResolver); ok {
+		return resolver.ResolveChannelForGuild(ctx, guildID, channelID)
+	}
+	return m.channels.ResolveChannel(ctx, channelID)
+}
+
 func (m *Monitor) runPortal(
 	ctx context.Context, config store.GuildMonitorConfig, portal Portal,
 ) {
 	if config.ChannelID == nil {
 		return
 	}
-	available, err := m.channels.ResolveChannel(ctx, *config.ChannelID)
+	available, err := m.resolveChannel(ctx, config.GuildID, *config.ChannelID)
 	if err != nil {
 		m.log.Warn(fmt.Sprintf(
 			"Configured channel %s is unavailable", channelLabel(*config.ChannelID),
@@ -513,6 +524,8 @@ func (m *Monitor) runPortal(
 	values := config.Locations
 	if len(values) == 0 {
 		values = []string{store.DefaultLocation}
+	} else if len(values) > store.MaxLocationsPerGuild {
+		values = values[:store.MaxLocationsPerGuild]
 	}
 	intents := make([]locations.LocationIntent, 0, len(values))
 	for _, value := range values {

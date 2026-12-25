@@ -177,6 +177,47 @@ func (m *Matcher) KeywordVariants(keyword string) []string {
 	return append(variants, m.keywordAliases[term]...)
 }
 
+// maxMatchDescriptionRunes bounds the description length normalized and
+// scanned for keyword matches to prevent excessive CPU work on huge postings.
+const maxMatchDescriptionRunes = 20000
+
+func truncateMatchRunes(value string, limit int) string {
+	if limit <= 0 || len(value) <= limit {
+		return value
+	}
+	count := 0
+	cut := -1
+	for index := range value {
+		if count == limit {
+			cut = index
+			break
+		}
+		count++
+	}
+	if cut < 0 {
+		return value
+	}
+	// If the truncation splits a word in half (including combining marks
+	// stripped by Normalize), drop the incomplete trailing word so it cannot
+	// turn a longer token (e.g. "pythonista" or "cafe\u0301teria") into a false
+	// whole-word match.
+	nextRune, _ := utf8.DecodeRuneInString(value[cut:])
+	if isWordOrCombiningRune(nextRune) {
+		for cut > 0 {
+			prevRune, size := utf8.DecodeLastRuneInString(value[:cut])
+			if !isWordOrCombiningRune(prevRune) {
+				break
+			}
+			cut -= size
+		}
+	}
+	return value[:cut]
+}
+
+func isWordOrCombiningRune(r rune) bool {
+	return isWordRune(r) || unicode.Is(unicode.Mn, r)
+}
+
 // MatchesKeyword applies the title, overlap and description keyword rules.
 func (m *Matcher) MatchesKeyword(j job.Job, keyword string) bool {
 	variants := m.KeywordVariants(keyword)
@@ -184,7 +225,6 @@ func (m *Matcher) MatchesKeyword(j job.Job, keyword string) bool {
 		return false
 	}
 	normalizedTitle := Normalize(j.Title)
-	normalizedDescription := Normalize(j.Description)
 
 	for _, variant := range variants {
 		if containsNormalizedTerm(normalizedTitle, variant) {
@@ -192,6 +232,8 @@ func (m *Matcher) MatchesKeyword(j job.Job, keyword string) bool {
 		}
 	}
 
+	normalizedDescription := ""
+	descriptionReady := false
 	titleWords := make(map[string]struct{})
 	for _, word := range strings.Fields(normalizedTitle) {
 		titleWords[word] = struct{}{}
@@ -216,6 +258,10 @@ func (m *Matcher) MatchesKeyword(j job.Job, keyword string) bool {
 				return true
 			}
 			continue
+		}
+		if !descriptionReady {
+			normalizedDescription = Normalize(truncateMatchRunes(j.Description, maxMatchDescriptionRunes))
+			descriptionReady = true
 		}
 		if containsPositiveNormalizedTerm(normalizedDescription, variant, m.negation) {
 			return true

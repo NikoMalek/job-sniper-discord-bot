@@ -682,6 +682,11 @@ func (c *Client) dispatch(
 		if id == 0 {
 			return Response{}, errors.New("unresolved channel option")
 		}
+		if data.Resolved != nil {
+			if ch := data.Resolved.Channels[channelID]; ch != nil && ch.GuildID != "" && parseSnowflake(ch.GuildID) != guildID {
+				return textResponse("El canal seleccionado debe pertenecer a este servidor."), nil
+			}
+		}
 		return c.admin.SetChannel(ctx, guildID, ChannelRef{ID: id, Mention: fmt.Sprintf("<#%d>", id)})
 	case "set-location":
 		return c.admin.SetLocation(ctx, guildID, optionString(data, "location"))

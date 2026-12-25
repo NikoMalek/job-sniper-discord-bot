@@ -172,11 +172,13 @@ func NewLinkedInScraper(options LinkedInOptions) *LinkedInScraper {
 	}
 }
 
-// BeginCycle clears only the per-cycle search cache. Descriptions survive.
+// BeginCycle clears the per-cycle search cache and resets transport health.
+// Descriptions survive across cycles.
 func (s *LinkedInScraper) BeginCycle() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.searchCache = make(map[linkedInCacheKey]linkedInSearchResult)
+	s.mu.Unlock()
+	s.fetcher.BeginCycle()
 }
 
 // Plan maps a neutral location intent to LinkedIn's search vocabulary.
@@ -279,7 +281,6 @@ func (s *LinkedInScraper) FetchJobs(
 		MaxAgeHours: maxAgeHours,
 	}
 
-	s.fetcher.BeginCycle()
 	slog.Info("LinkedIn transport: proxy fallback (www.linkedin.com, cl.linkedin.com)")
 	result, err := s.cachedSearch(ctx, params, key, headers)
 	if err != nil {
@@ -306,10 +307,6 @@ func (s *LinkedInScraper) FetchJobs(
 			knownCount++
 			continue
 		}
-		if s.fetcher.CircuitOpen() {
-			deferredCount++
-			continue
-		}
 		if description, ok := s.cachedDescription(id); ok {
 			cachedCount++
 			if description == "" {
@@ -319,6 +316,10 @@ func (s *LinkedInScraper) FetchJobs(
 				record.Description = description
 				enriched = append(enriched, record)
 			}
+			continue
+		}
+		if s.fetcher.CircuitOpen() {
+			deferredCount++
 			continue
 		}
 
@@ -716,7 +717,11 @@ func linkedInCleanURL(raw string) string {
 		}
 		parsed = resolved.ResolveReference(parsed)
 	}
-	if !isHTTPScheme(parsed.Scheme) {
+	if !strings.EqualFold(parsed.Scheme, "https") {
+		return ""
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host != "linkedin.com" && !strings.HasSuffix(host, ".linkedin.com") {
 		return ""
 	}
 

@@ -5,6 +5,7 @@ package notifier
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -88,7 +89,7 @@ func buildJobsEmbed(jobs []job.Job, now time.Time, experimental bool) (*discordg
 		Color: color,
 	}
 	if !experimental {
-		embed.URL = primary.URL
+		embed.URL = sanitizeEmbedURL(primary.URL)
 	}
 	if len(sources) == 1 {
 		embed.Author = &discordgo.MessageEmbedAuthor{
@@ -107,11 +108,11 @@ func buildJobsEmbed(jobs []job.Job, now time.Time, experimental bool) (*discordg
 		descriptionParts = append(descriptionParts, short)
 	}
 	descriptionParts = append(descriptionParts,
-		"**Empresa**\n"+display(primary.Company, unspecified, fieldLimit),
-		"**Ubicación**\n"+display(primary.Location, unspecified, fieldLimit),
+		"**Empresa**\n"+displayEscaped(primary.Company, unspecified, fieldLimit),
+		"**Ubicación**\n"+displayEscaped(primary.Location, unspecified, fieldLimit),
 	)
 	if len(sources) == 1 {
-		if origin := display(primary.Origin, "", fieldLimit); origin != "" {
+		if origin := displayEscaped(primary.Origin, "", fieldLimit); origin != "" {
 			descriptionParts = append(descriptionParts, "**Origen**\n"+origin)
 		}
 	} else {
@@ -178,7 +179,13 @@ func sourceLinks(jobs []job.Job) string {
 			continue
 		}
 		seen[value] = struct{}{}
-		links = append(links, fmt.Sprintf("• [%s](%s)", value, record.URL))
+		safeURL := sanitizeEmbedURL(record.URL)
+		label := escapeEmbedMarkdown(value)
+		if safeURL == "" {
+			links = append(links, "• "+label)
+		} else {
+			links = append(links, fmt.Sprintf("• [%s](%s)", label, safeURL))
+		}
 	}
 	return strings.Join(links, "\n")
 }
@@ -210,13 +217,77 @@ func sourceStyle(source string) (int, string) {
 	}
 }
 
-// display mirrors Python's whitespace collapse, fallback and character limit.
+var (
+	hiddenCharReplacer = strings.NewReplacer(
+		"\u200b", "",
+		"\u200c", "",
+		"\u200d", "",
+		"\u2800", "",
+	)
+	embedMarkdownEscaper = strings.NewReplacer(
+		`\`, `\\`,
+		"[", `\[`,
+		"]", `\]`,
+		"*", `\*`,
+		"_", `\_`,
+		"`", "\\`",
+		"~", `\~`,
+		"|", `\|`,
+	)
+)
+
+// display mirrors Python's whitespace collapse, fallback and character limit,
+// while stripping zero-width/braille characters used by hiddenlink encoding.
 func display(value, fallback string, limit int) string {
-	cleaned := strings.Join(strings.Fields(value), " ")
+	cleaned := strings.Join(strings.Fields(hiddenCharReplacer.Replace(value)), " ")
 	if cleaned == "" {
 		return fallback
 	}
 	return truncateRunes(cleaned, limit)
+}
+
+func escapeEmbedMarkdown(value string) string {
+	return embedMarkdownEscaper.Replace(value)
+}
+
+func displayEscaped(value, fallback string, limit int) string {
+	cleaned := strings.Join(strings.Fields(hiddenCharReplacer.Replace(value)), " ")
+	if cleaned == "" {
+		return fallback
+	}
+	return truncateEscapedRunes(escapeEmbedMarkdown(cleaned), limit)
+}
+
+// truncateEscapedRunes caps an escaped markdown string to at most limit runes
+// without leaving a dangling trailing backslash.
+func truncateEscapedRunes(value string, limit int) string {
+	truncated := truncateRunes(value, limit)
+	backslashes := 0
+	for i := len(truncated) - 1; i >= 0 && truncated[i] == '\\'; i-- {
+		backslashes++
+	}
+	if backslashes%2 == 1 {
+		truncated = truncated[:len(truncated)-1]
+	}
+	return truncated
+}
+
+func sanitizeEmbedURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	parsed, err := url.Parse(trimmed)
+	if err != nil || (!strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https")) || parsed.Host == "" {
+		return ""
+	}
+	return strings.NewReplacer(
+		"(", "%28",
+		")", "%29",
+		"<", "%3C",
+		">", "%3E",
+		" ", "%20",
+		"\n", "",
+		"\r", "",
+		"\t", "",
+	).Replace(parsed.String())
 }
 
 func truncateRunes(value string, limit int) string {
@@ -252,13 +323,15 @@ func shortDescription(record job.Job) string {
 }
 
 func shortDescriptionFor(record job.Job, experimental bool) string {
-	description := display(record.Description, "", shortDescriptionLimit)
+	description := displayEscaped(record.Description, "", shortDescriptionLimit)
 	if description == "" {
 		return ""
 	}
 	suffix := "…"
 	if !experimental {
-		suffix = "… [Ver más...](" + record.URL + ")"
+		if safeURL := sanitizeEmbedURL(record.URL); safeURL != "" {
+			suffix = "… [Ver más...](" + safeURL + ")"
+		}
 	}
 	available := embedDescriptionLimit - utf8.RuneCountInString(suffix)
 	if utf8.RuneCountInString(description) > available {

@@ -1107,6 +1107,15 @@ func computrabajoParseCards(raw, baseURL string, now time.Time) []job.Job {
 		if jobURL == "" {
 			return
 		}
+		parsedURL, err := url.Parse(jobURL)
+		if err != nil {
+			return
+		}
+		host := strings.ToLower(parsedURL.Hostname())
+		if !strings.EqualFold(parsedURL.Scheme, "https") ||
+			(host != "computrabajo.com" && !strings.HasSuffix(host, ".computrabajo.com")) {
+			return
+		}
 
 		company := computrabajoText(card.Find("p.dFlex a").First())
 		location := ""

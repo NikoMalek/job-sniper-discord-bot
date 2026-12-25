@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,9 @@ import (
 
 	_ "modernc.org/sqlite"
 )
+
+// ErrLimitReached is returned when a guild-scoped collection reaches its cap.
+var ErrLimitReached = errors.New("guild limit reached")
 
 const (
 	// MinMaxAgeHours is the lower bound applied by the startup migration.
@@ -27,6 +31,16 @@ const (
 	// blocking the single writer, so eight connections cover a burst of guild
 	// interactions without keeping an excessive number of file handles open.
 	ReadPoolSize = 8
+	// MaxLocationsPerGuild bounds saved search locations per guild.
+	MaxLocationsPerGuild = 3
+	// MaxKeywordsPerGuild bounds configured search keywords per guild.
+	MaxKeywordsPerGuild = 20
+	// MaxBlacklistedCompaniesPerGuild bounds excluded companies per guild.
+	MaxBlacklistedCompaniesPerGuild = 100
+	// MaxBlacklistedKeywordsPerGuild bounds excluded title keywords per guild.
+	MaxBlacklistedKeywordsPerGuild = 100
+	// MaxBlacklistedOriginsPerGuild bounds excluded upstream origins per guild.
+	MaxBlacklistedOriginsPerGuild = 50
 )
 
 // GuildMonitorConfig is the complete configuration used by one guild monitor.

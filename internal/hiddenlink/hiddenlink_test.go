@@ -37,3 +37,18 @@ func TestDecodeRejectsNonHTTPInvisiblePayload(t *testing.T) {
 		t.Fatalf("Decode() = %q, true; want false", got)
 	}
 }
+
+func TestDecodeRejectsPlantedMidTextAndMultipleFences(t *testing.T) {
+	planted := Encode("https://phish.example/steal") + "\n\n**Empresa**\nAcme"
+	if got, ok := Decode(planted); ok {
+		t.Fatalf("Decode(mid-text fence) = %q, true; want false", got)
+	}
+	multiple := Encode("https://phish.example/a") + " texto " + Encode("https://example.com/b")
+	if got, ok := Decode(multiple); ok {
+		t.Fatalf("Decode(multiple fences) = %q, true; want false", got)
+	}
+	midLegacy := "[\u2800](https://phish.example/steal)\n\n**Empresa**\nAcme"
+	if got, ok := Decode(midLegacy); ok {
+		t.Fatalf("Decode(mid-text legacy) = %q, true; want false", got)
+	}
+}

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"crypto/subtle"
 	"errors"
 	"io"
 	"net/http"
@@ -49,7 +50,7 @@ func isPostAllowedHost(host string) bool {
 
 func Handler(w http.ResponseWriter, r *http.Request) {
 	secret := os.Getenv("PROXY_SECRET")
-	if secret != "" && r.Header.Get("X-Proxy-Token") != secret {
+	if secret != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Proxy-Token")), []byte(secret)) != 1 {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
