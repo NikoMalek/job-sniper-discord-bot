@@ -2,7 +2,7 @@
 
 ## Requisitos
 
-- Go **1.27 o superior** (`go.mod` fija `go 1.27.4`); en Windows o Linux alcanza con tener `go` en el `PATH`.
+- Go **1.27 o superior** (`go.mod` fija `go 1.27.5`); en Windows o Linux alcanza con tener `go` en el `PATH`.
 - Un bot de Discord de prueba con el scope `bot` y `applications.commands`, y permisos `View Channel`, `Send Messages`, `Embed Links` y `Use Slash Commands` en el servidor de prueba.
 
 ## Puesta en marcha
