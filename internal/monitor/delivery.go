@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/dedupe"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/job"
@@ -207,7 +208,17 @@ func (m *Monitor) deliver(
 			))
 			continue
 		}
-		if !anyMatchesKeyword(m.matcher, allowed, config.Keywords) {
+		languageNote := ""
+		if len(config.Languages) > 0 {
+			languageNote = groupLanguageDetected(m.matcher, allowed, config.Languages)
+			m.log.Debug(fmt.Sprintf(
+				"Guild %d job group [%s] (%s) passed language filter (languages=%s detected=%s)",
+				config.GuildID, label, repr(allowed[0].Title),
+				strings.Join(config.Languages, ","), languageNote,
+			))
+		}
+		groupMatch, matched := firstKeywordMatch(m.matcher, allowed, config.Keywords)
+		if !matched {
 			counters.keywordSkips += len(allowed)
 			m.log.Info(fmt.Sprintf(
 				"Skipping non-matching job group [%s] (%s) for guild %d",
@@ -259,9 +270,9 @@ func (m *Monitor) deliver(
 					sentBySource[record.Source]++
 				}
 				m.log.Info(fmt.Sprintf(
-					"Sent job group [%s] (%s) at %s to guild %d",
+					"Sent job group [%s] (%s) at %s to guild %d %s",
 					groupLabel(fresh), repr(fresh[0].Title), repr(fresh[0].Company),
-					config.GuildID,
+					config.GuildID, deliveryDetails(groupMatch, languageNote),
 				))
 				if err := m.sleeper.Sleep(ctx, m.sendPause); err != nil {
 					return fmt.Errorf("pause after send: %w", err)
@@ -295,9 +306,13 @@ func (m *Monitor) deliver(
 				continue
 			}
 			counters.roleAlertsSent += len(target.roleIDs)
+			roleDetails := formatRoleMatches(target)
+			if languageNote != "" {
+				roleDetails += " language=" + languageNote
+			}
 			m.log.Info(fmt.Sprintf(
-				"Sent role alert for roles %s to guild %d at %s",
-				formatRoleIDs(target.roleIDs), config.GuildID, target.channelID,
+				"Sent role alert for roles %s to guild %d at %s %s",
+				formatRoleIDs(target.roleIDs), config.GuildID, target.channelID, roleDetails,
 			))
 			if err := m.sleeper.Sleep(ctx, m.sendPause); err != nil {
 				return fmt.Errorf("pause after role alert: %w", err)
@@ -325,11 +340,13 @@ func (m *Monitor) deliver(
 type roleDelivery struct {
 	roleID    int64
 	channelID string
+	match     matching.MatchResult
 }
 
 type roleDeliveryGroup struct {
 	channelID string
 	roleIDs   []int64
+	matches   []matching.MatchResult
 }
 
 func groupRoleTargets(targets []roleDelivery) []roleDeliveryGroup {
@@ -345,10 +362,12 @@ func groupRoleTargets(targets []roleDelivery) []roleDeliveryGroup {
 			groups = append(groups, roleDeliveryGroup{
 				channelID: target.channelID,
 				roleIDs:   []int64{target.roleID},
+				matches:   []matching.MatchResult{target.match},
 			})
 			continue
 		}
 		groups[index].roleIDs = append(groups[index].roleIDs, target.roleID)
+		groups[index].matches = append(groups[index].matches, target.match)
 	}
 	return groups
 }
@@ -432,7 +451,8 @@ func (m *Monitor) roleDeliveries(
 				continue
 			}
 		}
-		if !anyMatchesKeyword(m.matcher, jobs, alert.Keywords) {
+		match, matched := firstKeywordMatch(m.matcher, jobs, alert.Keywords)
+		if !matched {
 			continue
 		}
 
@@ -458,7 +478,11 @@ func (m *Monitor) roleDeliveries(
 		if channelID == "" {
 			continue
 		}
-		targets = append(targets, roleDelivery{roleID: alert.RoleID, channelID: channelID})
+		targets = append(targets, roleDelivery{
+			roleID:    alert.RoleID,
+			channelID: channelID,
+			match:     match,
+		})
 	}
 	return targets, nil
 }
@@ -505,17 +529,100 @@ func anyMatchesLanguage(
 	return false
 }
 
-func anyMatchesKeyword(
+// firstKeywordMatch returns the first keyword match found across the given
+// jobs and keywords, preserving the historical anyMatchesKeyword acceptance
+// semantics while exposing which keyword and field triggered it.
+func firstKeywordMatch(
 	matcher *matching.Matcher, jobs []job.Job, keywords []string,
-) bool {
+) (matching.MatchResult, bool) {
 	for _, record := range jobs {
-		for _, keyword := range keywords {
-			if matcher.MatchesKeyword(record, keyword) {
-				return true
-			}
+		if result := matcher.EvaluateKeywords(record, keywords); result.Matched {
+			return result, true
 		}
 	}
-	return false
+	return matching.MatchResult{}, false
+}
+
+// maxLogSnippetRunes is a second truncation layer for snippets written to
+// logs, in case MatchResult ever carries a longer snippet than the matcher
+// budget.
+const maxLogSnippetRunes = 160
+
+// formatMatchFields renders the match observability fields appended to
+// delivery log lines.
+func formatMatchFields(match matching.MatchResult) string {
+	if !match.Matched {
+		return ""
+	}
+	return fmt.Sprintf(
+		"match_keyword=%s match_field=%s match_zone=%s match_snippet=%s",
+		repr(match.Keyword), match.Field, match.Zone,
+		repr(truncateLogRunes(match.Snippet, maxLogSnippetRunes)),
+	)
+}
+
+// formatRoleMatches renders the match of every role in a delivery group so
+// role alert sends stay traceable.
+func formatRoleMatches(target roleDeliveryGroup) string {
+	parts := make([]string, 0, len(target.roleIDs))
+	for index, roleID := range target.roleIDs {
+		var match matching.MatchResult
+		if index < len(target.matches) {
+			match = target.matches[index]
+		}
+		details := formatMatchFields(match)
+		if details == "" {
+			details = "no match recorded"
+		}
+		parts = append(parts, fmt.Sprintf("role %d: %s", roleID, details))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// deliveryDetails joins match fields and the detected language into the
+// observability suffix of a delivery log line.
+func deliveryDetails(match matching.MatchResult, languageNote string) string {
+	details := formatMatchFields(match)
+	if languageNote != "" {
+		if details != "" {
+			details += " "
+		}
+		details += "language=" + languageNote
+	}
+	return details
+}
+
+// groupLanguageDetected reports the language that allowed the group to pass
+// the language filter. It returns "undetectable" when the filter allowed the
+// group because no fragment could be detected.
+func groupLanguageDetected(
+	matcher *matching.Matcher, jobs []job.Job, languages []string,
+) string {
+	for _, record := range jobs {
+		outcome := matcher.EvaluateLanguage(record, languages)
+		if outcome.Matched {
+			if outcome.Detected == "" {
+				return "undetectable"
+			}
+			return outcome.Detected
+		}
+	}
+	return ""
+}
+
+// truncateLogRunes bounds a value to at most limit runes on rune boundaries.
+func truncateLogRunes(value string, limit int) string {
+	if limit <= 0 || utf8.RuneCountInString(value) <= limit {
+		return value
+	}
+	count := 0
+	for index := range value {
+		count++
+		if count > limit {
+			return value[:index]
+		}
+	}
+	return value
 }
 
 func joinCounts(counts map[string]int, order []string) string {

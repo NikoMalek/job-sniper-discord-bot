@@ -3,12 +3,14 @@ package monitor
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/job"
+	"github.com/NikoMalek/job-sniper-discord-bot/internal/matching"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/store"
 	"github.com/pemistahl/lingua-go"
 )
@@ -552,10 +554,134 @@ func TestGroupRoleTargetsByChannel(t *testing.T) {
 		{roleID: 300, channelID: "10"},
 	}
 	want := []roleDeliveryGroup{
-		{channelID: "10", roleIDs: []int64{100, 300}},
-		{channelID: "20", roleIDs: []int64{200}},
+		{channelID: "10", roleIDs: []int64{100, 300}, matches: []matching.MatchResult{{}, {}}},
+		{channelID: "20", roleIDs: []int64{200}, matches: []matching.MatchResult{{}}},
 	}
 	if got := groupRoleTargets(targets); !reflect.DeepEqual(got, want) {
 		t.Fatalf("groupRoleTargets() = %#v, want %#v", got, want)
+	}
+}
+
+func TestDeliverLogsMatchDetailsForNormalSend(t *testing.T) {
+	monitor, deps := setupMonitor(t, nil)
+	config := channelConfig(1, 10)
+	config.Keywords = []string{"python"}
+	monitor.enqueueResults(config, []job.Job{
+		jobRecord("job-1", "LinkedIn", "Python engineer", "Acme"),
+	})
+	waitFor(t, "flush log", func() bool {
+		return strings.Contains(deps.logs.String(), "flush finished")
+	})
+	logs := deps.logs.String()
+	for _, want := range []string{
+		"Sent job group",
+		"match_keyword='python'",
+		"match_field=title",
+		"match_zone=green",
+		"match_snippet='python engineer'",
+	} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("logs do not contain %q:\n%s", want, logs)
+		}
+	}
+}
+
+func TestDeliverLogsMatchDetailsForRoleAlert(t *testing.T) {
+	monitor, deps := setupMonitor(t, func(_ *Options, deps *testDeps) {
+		deps.store.experimentalEnabled = true
+		deps.store.roleAlerts = map[int64][]store.RoleAlert{
+			1: {{RoleID: 100, Active: true, Keywords: []string{"junior"}}},
+		}
+	})
+	err := monitor.deliver(context.Background(), channelConfig(1, 10), []job.Job{
+		jobRecord("job-1", "LinkedIn", "Python engineer junior", "Acme"),
+	})
+	if err != nil {
+		t.Fatalf("deliver() error = %v", err)
+	}
+	logs := deps.logs.String()
+	for _, want := range []string{
+		"Sent role alert for roles 100",
+		"role 100: match_keyword='junior'",
+		"match_field=title",
+		"match_zone=green",
+		"match_snippet='python engineer junior'",
+	} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("logs do not contain %q:\n%s", want, logs)
+		}
+	}
+}
+
+func TestDeliverRoleAlertLogIncludesPerRoleMatches(t *testing.T) {
+	monitor, deps := setupMonitor(t, func(_ *Options, deps *testDeps) {
+		deps.store.experimentalEnabled = true
+		deps.store.roleAlerts = map[int64][]store.RoleAlert{
+			1: {
+				{RoleID: 100, Active: true, Keywords: []string{"junior"}},
+				{RoleID: 200, Active: true, Keywords: []string{"golang"}},
+			},
+		}
+	})
+	err := monitor.deliver(context.Background(), channelConfig(1, 10), []job.Job{
+		jobRecord("job-1", "LinkedIn", "Python engineer junior golang", "Acme"),
+	})
+	if err != nil {
+		t.Fatalf("deliver() error = %v", err)
+	}
+	logs := deps.logs.String()
+	for _, want := range []string{
+		"Sent role alert for roles 100,200",
+		"role 100: match_keyword='junior'",
+		"role 200: match_keyword='golang'",
+	} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("logs do not contain %q:\n%s", want, logs)
+		}
+	}
+}
+
+func TestDeliverLogsLanguageFilterPass(t *testing.T) {
+	monitor, deps := setupMonitor(t, func(options *Options, deps *testDeps) {
+		options.Logger = slog.New(slog.NewTextHandler(deps.logs, &slog.HandlerOptions{
+			Level: slog.LevelDebug,
+		}))
+	})
+	config := channelConfig(1, 10)
+	config.Languages = []string{"english"}
+	monitor.enqueueResults(config, []job.Job{
+		jobRecord("job-1", "LinkedIn", "Python engineer", "Acme"),
+	})
+	waitFor(t, "flush log", func() bool {
+		return strings.Contains(deps.logs.String(), "flush finished")
+	})
+	logs := deps.logs.String()
+	for _, want := range []string{
+		"passed language filter",
+		"detected=english",
+		"language=english",
+	} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("logs do not contain %q:\n%s", want, logs)
+		}
+	}
+}
+
+func TestDeliverLogsUndetectableLanguagePass(t *testing.T) {
+	monitor, deps := setupMonitor(t, func(options *Options, deps *testDeps) {
+		options.Logger = slog.New(slog.NewTextHandler(deps.logs, &slog.HandlerOptions{
+			Level: slog.LevelDebug,
+		}))
+	})
+	config := channelConfig(1, 10)
+	config.Languages = []string{"spanish"}
+	short := jobRecord("job-1", "LinkedIn", "Py dev", "Acme")
+	short.Description = "breve"
+	monitor.enqueueResults(config, []job.Job{short})
+	waitFor(t, "flush log", func() bool {
+		return strings.Contains(deps.logs.String(), "flush finished")
+	})
+	if !strings.Contains(deps.logs.String(), "detected=undetectable") {
+		t.Fatalf("logs do not contain undetectable language pass:\n%s", deps.logs.String())
 	}
 }

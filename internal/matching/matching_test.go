@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/data"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/job"
@@ -138,6 +139,166 @@ func TestMatchesKeyword(t *testing.T) {
 				t.Fatalf("MatchesKeyword() = %v, want %v", got, test.want)
 			}
 		})
+	}
+}
+
+func TestEvaluateKeyword(t *testing.T) {
+	matcher := newTestMatcher(t)
+	for _, test := range []struct {
+		name            string
+		job             job.Job
+		keyword         string
+		wantMatched     bool
+		wantField       MatchField
+		wantZone        MatchZone
+		wantKeyword     string
+		snippetContains string
+	}{
+		{
+			name:            "keyword in title",
+			job:             makeJob("Desarrollador Python", ""),
+			keyword:         "python",
+			wantMatched:     true,
+			wantField:       FieldTitle,
+			wantZone:        ZoneGreen,
+			wantKeyword:     "python",
+			snippetContains: "python",
+		},
+		{
+			name:            "alias in title",
+			job:             makeJob("Desarrollador Front-End", ""),
+			keyword:         "frontend",
+			wantMatched:     true,
+			wantField:       FieldTitleAlias,
+			wantZone:        ZoneGreen,
+			wantKeyword:     "frontend",
+			snippetContains: "front-end",
+		},
+		{
+			name:            "alias overlap keeps historical behavior",
+			job:             makeJob("We need an engineer", ""),
+			keyword:         "ingeniero de software",
+			wantMatched:     true,
+			wantField:       FieldTitleAlias,
+			wantZone:        ZoneGreen,
+			wantKeyword:     "ingeniero de software",
+			snippetContains: "we need an engineer",
+		},
+		{
+			name:            "single word in description",
+			job:             makeJob("Backend Developer", "Buscamos python en el equipo de datos"),
+			keyword:         "python",
+			wantMatched:     true,
+			wantField:       FieldDescription,
+			wantZone:        ZoneGreen,
+			wantKeyword:     "python",
+			snippetContains: "python",
+		},
+		{
+			name:        "unrelated",
+			job:         makeJob("Diseñador gráfico", "Trabajo con Photoshop"),
+			keyword:     "python",
+			wantMatched: false,
+			wantField:   FieldNone,
+			wantZone:    ZoneRed,
+		},
+		{
+			name:        "empty keyword",
+			job:         makeJob("Cualquier cosa", "Descripción cualquiera"),
+			keyword:     "   ",
+			wantMatched: false,
+			wantField:   FieldNone,
+			wantZone:    ZoneRed,
+		},
+		{
+			name:        "negated description does not match",
+			job:         makeJob("Ingeniero", "No buscamos necesariamente un experto, sino una persona curiosa."),
+			keyword:     "experto",
+			wantMatched: false,
+			wantField:   FieldNone,
+			wantZone:    ZoneRed,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result := matcher.EvaluateKeyword(test.job, test.keyword)
+			if result.Matched != test.wantMatched {
+				t.Errorf("EvaluateKeyword().Matched = %v, want %v", result.Matched, test.wantMatched)
+			}
+			if result.Field != test.wantField {
+				t.Errorf("EvaluateKeyword().Field = %q, want %q", result.Field, test.wantField)
+			}
+			if result.Zone != test.wantZone {
+				t.Errorf("EvaluateKeyword().Zone = %q, want %q", result.Zone, test.wantZone)
+			}
+			if result.Keyword != test.wantKeyword {
+				t.Errorf("EvaluateKeyword().Keyword = %q, want %q", result.Keyword, test.wantKeyword)
+			}
+			if !strings.Contains(result.Snippet, test.snippetContains) {
+				t.Errorf("EvaluateKeyword().Snippet = %q, want it to contain %q", result.Snippet, test.snippetContains)
+			}
+			if result.Matched && result.Reason == "" {
+				t.Error("EvaluateKeyword().Reason must not be empty for a match")
+			}
+			if !result.Matched && result.Reason == "" {
+				t.Error("EvaluateKeyword().Reason must not be empty without a match")
+			}
+			if got := matcher.MatchesKeyword(test.job, test.keyword); got != result.Matched {
+				t.Errorf(
+					"MatchesKeyword() = %v but EvaluateKeyword().Matched = %v; they must agree",
+					got, result.Matched,
+				)
+			}
+		})
+	}
+}
+
+func TestEvaluateKeywords(t *testing.T) {
+	matcher := newTestMatcher(t)
+	j := makeJob("Desarrollador Python", "Trabajamos con backend y cloud")
+
+	result := matcher.EvaluateKeywords(j, []string{"ruby", "python"})
+	if !result.Matched {
+		t.Fatal("EvaluateKeywords() = no match, want the python title match")
+	}
+	if result.Keyword != "python" || result.Field != FieldTitle {
+		t.Errorf("EvaluateKeywords() = %q/%q, want python/title", result.Keyword, result.Field)
+	}
+
+	result = matcher.EvaluateKeywords(j, nil)
+	if result.Matched || result.Zone != ZoneRed || result.Field != FieldNone {
+		t.Errorf("EvaluateKeywords(nil) = %#v, want a red non-match", result)
+	}
+
+	result = matcher.EvaluateKeywords(j, []string{"", "  ", "backend"})
+	if !result.Matched {
+		t.Fatal("EvaluateKeywords() = no match, want the backend description match")
+	}
+	if result.Keyword != "backend" || result.Field != FieldDescription {
+		t.Errorf("EvaluateKeywords() = %q/%q, want backend/description", result.Keyword, result.Field)
+	}
+
+	result = matcher.EvaluateKeywords(makeJob("Analista", "Buscamos experto en Power BI"), []string{"experto"})
+	if !result.Matched || result.Field != FieldDescription {
+		t.Errorf("EvaluateKeywords() = %#v, want a description match", result)
+	}
+}
+
+func TestEvaluateKeywordSnippetIsSingleLineAndBounded(t *testing.T) {
+	matcher := newTestMatcher(t)
+	description := strings.Repeat("long text about the role. ", 20) +
+		"python" + strings.Repeat(" more text here.", 20)
+	result := matcher.EvaluateKeyword(makeJob("Backend Developer", description), "python")
+	if !result.Matched || result.Field != FieldDescription {
+		t.Fatalf("EvaluateKeyword() = %#v, want a description match", result)
+	}
+	if strings.ContainsAny(result.Snippet, "\n\r") {
+		t.Fatalf("snippet must be a single line: %q", result.Snippet)
+	}
+	if runes := utf8.RuneCountInString(result.Snippet); runes > snippetMaxRunes+10 {
+		t.Fatalf("snippet has %d runes, want at most ~%d", runes, snippetMaxRunes)
+	}
+	if !strings.Contains(result.Snippet, "python") {
+		t.Fatalf("snippet %q must contain the matched keyword", result.Snippet)
 	}
 }
 
