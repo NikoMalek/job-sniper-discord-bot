@@ -157,6 +157,67 @@ CREATE INDEX IF NOT EXISTS idx_job_interactions_user_clicked
     ON job_interactions(guild_id, user_id, clicked_at DESC);
 CREATE INDEX IF NOT EXISTS idx_tracked_jobs_created_at
     ON tracked_jobs(created_at);
+
+CREATE TABLE IF NOT EXISTS keyword_term_scores (
+    term TEXT PRIMARY KEY,
+    weight TEXT NOT NULL CHECK (weight IN ('low', 'medium', 'high')),
+    policy TEXT NOT NULL CHECK (policy IN ('normal', 'context_required', 'title_only')),
+    reason TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL CHECK (source IN ('heuristic', 'llm')),
+    profile_version INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS guild_keyword_profiles (
+    guild_id INTEGER PRIMARY KEY,
+    keywords_hash TEXT NOT NULL,
+    profile_version INTEGER NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL CHECK (status IN ('heuristic', 'pending', 'llm_ready', 'failed')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    recompute_after TEXT,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (guild_id) REFERENCES guild_configs(guild_id)
+        ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_guild_keyword_profiles_due
+    ON guild_keyword_profiles(status, recompute_after);
+
+CREATE TABLE IF NOT EXISTS guild_keyword_profile_terms (
+    guild_id INTEGER NOT NULL,
+    term TEXT NOT NULL,
+    weight TEXT NOT NULL CHECK (weight IN ('low', 'medium', 'high')),
+    policy TEXT NOT NULL CHECK (policy IN ('normal', 'context_required', 'title_only')),
+    reason TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL CHECK (source IN ('heuristic', 'llm')),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (guild_id, term),
+    FOREIGN KEY (guild_id) REFERENCES guild_configs(guild_id)
+        ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS llm_daily_usage (
+    day_utc TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day_utc, scope)
+);
+
+CREATE TABLE IF NOT EXISTS relevance_judge_cache (
+    job_hash TEXT NOT NULL,
+    keywords_hash TEXT NOT NULL,
+    relevant INTEGER NOT NULL CHECK (relevant IN (0, 1)),
+    confidence REAL NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL DEFAULT '',
+    provider TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (job_hash, keywords_hash)
+);
+
+CREATE INDEX IF NOT EXISTS idx_relevance_judge_cache_created_at
+    ON relevance_judge_cache(created_at);
 `
 
 var notifiedKey = []string{"guild_id", "source", "job_id"}
