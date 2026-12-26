@@ -22,6 +22,8 @@ type deliveryCounters struct {
 	alreadySeen           int
 	languageSkips         int
 	keywordSkips          int
+	grayZoneAllowed       int
+	grayZoneSkips         int
 	blacklistSkips        int
 	blacklistKeywordSkips int
 	blacklistOriginSkips  int
@@ -217,12 +219,30 @@ func (m *Monitor) deliver(
 				strings.Join(config.Languages, ","), languageNote,
 			))
 		}
-		groupMatch, matched := firstKeywordMatch(m.matcher, allowed, config.Keywords)
-		if !matched {
+		groupMatch := bestKeywordMatch(m.matcher, allowed, config.Keywords)
+		switch groupMatch.Zone {
+		case matching.ZoneGreen:
+		case matching.ZoneGray:
+			if m.grayZoneAction == GrayZoneSkip {
+				counters.grayZoneSkips += len(allowed)
+				m.log.Info(fmt.Sprintf(
+					"Skipping gray-zone job group [%s] (%s) for guild %d %s reason=%s",
+					label, repr(allowed[0].Title), config.GuildID,
+					formatMatchFields(groupMatch), repr(groupMatch.Reason),
+				))
+				continue
+			}
+			counters.grayZoneAllowed += len(allowed)
+			m.log.Info(fmt.Sprintf(
+				"Allowing gray-zone job group [%s] (%s) for guild %d %s reason=%s",
+				label, repr(allowed[0].Title), config.GuildID,
+				formatMatchFields(groupMatch), repr(groupMatch.Reason),
+			))
+		default:
 			counters.keywordSkips += len(allowed)
 			m.log.Info(fmt.Sprintf(
-				"Skipping non-matching job group [%s] (%s) for guild %d",
-				label, repr(allowed[0].Title), config.GuildID,
+				"Skipping non-matching job group [%s] (%s) for guild %d reason=%s",
+				label, repr(allowed[0].Title), config.GuildID, repr(groupMatch.Reason),
 			))
 			continue
 		}
@@ -323,14 +343,16 @@ func (m *Monitor) deliver(
 	m.log.Info(fmt.Sprintf(
 		"Guild %d flush finished: portals=%s sent_by_source=%s unique=%d "+
 			"sent_messages=%d sent_variants=%d duplicate_groups=%d grouped_jobs=%d "+
-			"already_seen=%d language_skips=%d keyword_skips=%d blacklist_skips=%d "+
+			"already_seen=%d language_skips=%d keyword_skips=%d gray_zone_allowed=%d "+
+			"gray_zone_skips=%d blacklist_skips=%d "+
 			"blacklist_keyword_skips=%d blacklist_origin_skips=%d send_failures=%d "+
 			"role_alerts_sent=%d role_alerts_failed=%d",
 		config.GuildID, joinCounts(scrapedBySource, sourceOrder),
 		joinCounts(sentBySource, sentOrder), len(unique),
 		counters.sentMessages, counters.sentVariants, counters.duplicateGroups,
 		counters.groupedJobs, counters.alreadySeen, counters.languageSkips,
-		counters.keywordSkips, counters.blacklistSkips, counters.blacklistKeywordSkips,
+		counters.keywordSkips, counters.grayZoneAllowed, counters.grayZoneSkips,
+		counters.blacklistSkips, counters.blacklistKeywordSkips,
 		counters.blacklistOriginSkips, counters.sendFailures,
 		counters.roleAlertsSent, counters.roleAlertsFailed,
 	))
@@ -410,6 +432,23 @@ func (m *Monitor) roleAlertContext(
 	return alerts, dedicated
 }
 
+type roleNameResolver interface {
+	RoleName(ctx context.Context, guildID, roleID int64) (string, error)
+}
+
+func (m *Monitor) roleName(ctx context.Context, guildID, roleID int64) string {
+	if resolver, ok := m.roles.(roleNameResolver); ok {
+		name, err := resolver.RoleName(ctx, guildID, roleID)
+		if err == nil {
+			return name
+		}
+		m.log.Warn(fmt.Sprintf(
+			"Could not resolve name for role %d in guild %d: %v", roleID, guildID, err,
+		))
+	}
+	return ""
+}
+
 func (m *Monitor) roleDeliveries(
 	ctx context.Context,
 	guildID int64,
@@ -451,8 +490,27 @@ func (m *Monitor) roleDeliveries(
 				continue
 			}
 		}
-		match, matched := firstKeywordMatch(m.matcher, jobs, alert.Keywords)
-		if !matched {
+		roleName := m.roleName(ctx, guildID, alert.RoleID)
+		match := bestRoleAlertMatch(m.matcher, jobs, alert.Keywords, roleName)
+		switch match.Zone {
+		case matching.ZoneGreen:
+		case matching.ZoneGray:
+			if m.grayZoneAction == GrayZoneSkip {
+				m.log.Debug(fmt.Sprintf(
+					"Skipping gray-zone role alert for role %d in guild %d %s reason=%s",
+					alert.RoleID, guildID, formatMatchFields(match), repr(match.Reason),
+				))
+				continue
+			}
+			m.log.Debug(fmt.Sprintf(
+				"Allowing gray-zone role alert for role %d in guild %d %s reason=%s",
+				alert.RoleID, guildID, formatMatchFields(match), repr(match.Reason),
+			))
+		default:
+			m.log.Debug(fmt.Sprintf(
+				"Skipping role alert for role %d in guild %d reason=%s",
+				alert.RoleID, guildID, repr(match.Reason),
+			))
 			continue
 		}
 
@@ -529,18 +587,56 @@ func anyMatchesLanguage(
 	return false
 }
 
-// firstKeywordMatch returns the first keyword match found across the given
-// jobs and keywords, preserving the historical anyMatchesKeyword acceptance
-// semantics while exposing which keyword and field triggered it.
-func firstKeywordMatch(
+func zoneRank(zone matching.MatchZone) int {
+	switch zone {
+	case matching.ZoneGreen:
+		return 2
+	case matching.ZoneGray:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// bestKeywordMatch evaluates every job in the group and returns the strongest
+// match by zone (ZoneGreen > ZoneGray > ZoneRed), preserving first-seen order
+// within the same zone.
+func bestKeywordMatch(
 	matcher *matching.Matcher, jobs []job.Job, keywords []string,
-) (matching.MatchResult, bool) {
+) matching.MatchResult {
+	best := matching.MatchResult{Zone: matching.ZoneRed, Reason: "no keyword match"}
+	hasResult := false
 	for _, record := range jobs {
-		if result := matcher.EvaluateKeywords(record, keywords); result.Matched {
-			return result, true
+		result := matcher.EvaluateKeywords(record, keywords)
+		if result.Zone == matching.ZoneGreen {
+			return result
+		}
+		if !hasResult || zoneRank(result.Zone) > zoneRank(best.Zone) {
+			best = result
+			hasResult = true
 		}
 	}
-	return matching.MatchResult{}, false
+	return best
+}
+
+// bestRoleAlertMatch evaluates a role alert across the group and returns the
+// strongest match by zone (ZoneGreen > ZoneGray > ZoneRed).
+func bestRoleAlertMatch(
+	matcher *matching.Matcher, jobs []job.Job, alertKeywords []string, roleName string,
+) matching.MatchResult {
+	best := matching.MatchResult{Zone: matching.ZoneRed, Reason: "no role alert match"}
+	hasResult := false
+	for _, record := range jobs {
+		result := matcher.EvaluateRoleAlert(record, alertKeywords, roleName)
+		if result.Zone == matching.ZoneGreen {
+			return result
+		}
+		if !hasResult || zoneRank(result.Zone) > zoneRank(best.Zone) {
+			best = result
+			hasResult = true
+		}
+	}
+	return best
 }
 
 // maxLogSnippetRunes is a second truncation layer for snippets written to

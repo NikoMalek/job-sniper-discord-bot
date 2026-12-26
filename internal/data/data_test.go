@@ -78,6 +78,17 @@ func TestLoadEmbeddedCatalogs(t *testing.T) {
 		!slices.Contains(spanish.Direct, "no") || !slices.Contains(spanish.Resets, "buscamos") {
 		t.Errorf("spanish negation cues = %#v", spanish)
 	}
+	seniority := catalog.SeniorityCues()
+	if !slices.Contains(seniority.HighSeniorityVetoes, "senior") ||
+		!slices.Contains(seniority.HighSeniorityVetoes, "jefe") ||
+		!slices.Contains(seniority.JuniorCues, "sin experiencia") {
+		t.Errorf("seniority cues = %#v", seniority)
+	}
+	relevance := catalog.RelevanceCues()
+	if !slices.Contains(relevance.GenericKeywords, "desarrollo") ||
+		!slices.Contains(relevance.BoilerplateCues, "diversidad e inclusion") {
+		t.Errorf("relevance cues = %#v", relevance)
+	}
 }
 
 func TestLoadContextCanceled(t *testing.T) {
@@ -404,6 +415,63 @@ func TestParseNegationCuesValidation(t *testing.T) {
 			_, err := parseNegationCues([]byte(test.raw))
 			if err == nil || err.Error() != test.wantErr {
 				t.Fatalf("parseNegationCues() error = %v, want %q", err, test.wantErr)
+			}
+		})
+	}
+}
+
+func TestParseSeniorityCuesValidation(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		raw     string
+		wantErr string
+	}{
+		{
+			name:    "empty vetoes",
+			raw:     `{"high_seniority_vetoes":[],"junior_cues":["junior"]}`,
+			wantErr: "seniority_cues.json: high_seniority_vetoes list is empty",
+		},
+		{
+			name:    "empty junior cues",
+			raw:     `{"high_seniority_vetoes":["senior"],"junior_cues":[]}`,
+			wantErr: "seniority_cues.json: junior_cues list is empty",
+		},
+		{
+			name:    "blank veto term",
+			raw:     `{"high_seniority_vetoes":["  "],"junior_cues":["junior"]}`,
+			wantErr: "seniority_cues.json: empty high_seniority_vetoes cue",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := parseSeniorityCues([]byte(test.raw))
+			if err == nil || err.Error() != test.wantErr {
+				t.Fatalf("parseSeniorityCues() error = %v, want %q", err, test.wantErr)
+			}
+		})
+	}
+}
+
+func TestParseRelevanceCuesValidation(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		raw     string
+		wantErr string
+	}{
+		{
+			name:    "empty boilerplate cues",
+			raw:     `{"generic_keywords":["desarrollo"],"boilerplate_cues":[]}`,
+			wantErr: "relevance_cues.json: boilerplate_cues list is empty",
+		},
+		{
+			name:    "blank generic keyword",
+			raw:     `{"generic_keywords":[""],"boilerplate_cues":["igualdad de oportunidades"]}`,
+			wantErr: "relevance_cues.json: empty generic_keywords cue",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := parseRelevanceCues([]byte(test.raw))
+			if err == nil || err.Error() != test.wantErr {
+				t.Fatalf("parseRelevanceCues() error = %v, want %q", err, test.wantErr)
 			}
 		})
 	}

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NikoMalek/job-sniper-discord-bot/internal/data"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/job"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/matching"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/store"
@@ -683,5 +684,172 @@ func TestDeliverLogsUndetectableLanguagePass(t *testing.T) {
 	})
 	if !strings.Contains(deps.logs.String(), "detected=undetectable") {
 		t.Fatalf("logs do not contain undetectable language pass:\n%s", deps.logs.String())
+	}
+}
+
+type fakeNamedRoleResolver struct {
+	fakeRoleResolver
+	names map[int64]string
+}
+
+func (r *fakeNamedRoleResolver) RoleName(_ context.Context, _, roleID int64) (string, error) {
+	return r.names[roleID], nil
+}
+
+func fullTestMatcher(t *testing.T, language lingua.Language) *matching.Matcher {
+	t.Helper()
+	catalog, err := data.Load(context.Background())
+	if err != nil {
+		t.Fatalf("data.Load() error = %v", err)
+	}
+	return matching.NewWithCatalog(catalog, fakeDetector{language: language})
+}
+
+func TestDeliverRejectsInvalidGrayZoneAction(t *testing.T) {
+	depsStore := newFakeStore()
+	_, err := New(context.Background(), Options{
+		Store:          depsStore,
+		Portals:        &fakePortalLookup{},
+		Channels:       &fakeChannelResolver{available: true},
+		Sender:         &fakeJobSender{success: true},
+		GrayZoneAction: GrayZoneAction("unknown"),
+	})
+	if err == nil || !strings.Contains(err.Error(), "invalid gray zone action") {
+		t.Fatalf("New() error = %v, want invalid gray zone action", err)
+	}
+}
+
+func TestDeliverGrayZonePolicyAllowAndSkip(t *testing.T) {
+	grayJob := jobRecord("gray-1", "LinkedIn", "Analista de Operaciones", "Acme")
+	grayJob.Description = "Oportunidad de desarrollo profesional en el área."
+	greenJob := jobRecord("green-1", "LinkedIn", "Desarrollador Backend", "Acme")
+
+	t.Run("default allow delivers gray zone and logs it", func(t *testing.T) {
+		monitor, deps := setupMonitor(t, func(options *Options, _ *testDeps) {
+			options.Matcher = fullTestMatcher(t, lingua.Spanish)
+		})
+		config := channelConfig(1, 10)
+		config.Keywords = []string{"desarrollo", "backend"}
+		if err := monitor.deliver(context.Background(), config, []job.Job{grayJob, greenJob}); err != nil {
+			t.Fatalf("deliver() error = %v", err)
+		}
+		_, groups := deps.sender.snapshot()
+		if len(groups) != 2 {
+			t.Fatalf("delivered groups = %#v, want 2 (gray and green)", groups)
+		}
+		logs := deps.logs.String()
+		for _, want := range []string{
+			"Allowing gray-zone job group",
+			"match_zone=gray",
+			"gray_zone_allowed=1",
+			"gray_zone_skips=0",
+		} {
+			if !strings.Contains(logs, want) {
+				t.Fatalf("logs do not contain %q:\n%s", want, logs)
+			}
+		}
+	})
+
+	t.Run("skip suppresses gray zone while delivering green", func(t *testing.T) {
+		monitor, deps := setupMonitor(t, func(options *Options, _ *testDeps) {
+			options.Matcher = fullTestMatcher(t, lingua.Spanish)
+			options.GrayZoneAction = GrayZoneSkip
+		})
+		config := channelConfig(1, 10)
+		config.Keywords = []string{"desarrollo", "backend"}
+		if err := monitor.deliver(context.Background(), config, []job.Job{grayJob, greenJob}); err != nil {
+			t.Fatalf("deliver() error = %v", err)
+		}
+		_, groups := deps.sender.snapshot()
+		if len(groups) != 1 || groups[0][0].ID != "green-1" {
+			t.Fatalf("delivered groups = %#v, want only green-1", groups)
+		}
+		logs := deps.logs.String()
+		for _, want := range []string{
+			"Skipping gray-zone job group",
+			"gray_zone_allowed=0",
+			"gray_zone_skips=1",
+		} {
+			if !strings.Contains(logs, want) {
+				t.Fatalf("logs do not contain %q:\n%s", want, logs)
+			}
+		}
+	})
+}
+
+func TestDeliverThreeZoneAndRoleAlertRegressions(t *testing.T) {
+	monitor, deps := setupMonitor(t, func(options *Options, deps *testDeps) {
+		options.Matcher = fullTestMatcher(t, lingua.Spanish)
+		options.Roles = &fakeNamedRoleResolver{
+			fakeRoleResolver: fakeRoleResolver{roles: map[int64]bool{100: true}},
+			names:            map[int64]string{100: "Alerta Junior"},
+		}
+		deps.store.experimentalEnabled = true
+		deps.store.roleAlerts = map[int64][]store.RoleAlert{
+			1: {{
+				RoleID:   100,
+				Active:   true,
+				Keywords: []string{"junior", "jr", "trainee", "entry level", "sin experiencia", "primer empleo", "titulado"},
+			}},
+		}
+	})
+
+	config := channelConfig(1, 10)
+	config.Keywords = []string{"ingeniero de software", "desarrollo", "ti", "it", "backend", "web"}
+
+	copec := jobRecord("copec", "BNE", "Operador/a de Planta - Planta Puerto Chacabuco", "Copec S.A.")
+	copec.Description = "Operación de planta industrial.\n\n" +
+		"Diversidad e Inclusión\nEn Copec S.A. valoramos la diversidad como un pilar fundamental " +
+		"para el desarrollo de una propuesta de valor sostenible."
+
+	canonical := jobRecord("canonical", "LinkedIn", "Senior Security Operations Engineer", "Canonical")
+	canonical.Description = "Protect our infrastructure and make sure it stays resilient. Mentorship to junior engineers."
+
+	afc := jobRecord("afc", "Trabajando.com", "Jefe de Proyectos de Desarrollo TI", "AFC Chile")
+	afc.Description = "Requisitos: Titulado en Ingeniería Civil Informática."
+
+	semiSenior := jobRecord("semi-sr", "LinkedIn", "Desarrollador Backend Semi Senior", "TechCo")
+	semiSenior.Description = "Perfil junior o semi senior con experiencia en backend y cloud."
+
+	juniorWeb := jobRecord("jr-web", "FirstJob", "Desarrollador Web", "StartupCL")
+	juniorWeb.Description = "Buscamos personas sin experiencia previa, primer empleo en desarrollo web."
+
+	if err := monitor.deliver(context.Background(), config, []job.Job{
+		copec, canonical, afc, semiSenior, juniorWeb,
+	}); err != nil {
+		t.Fatalf("deliver() error = %v", err)
+	}
+
+	_, groups := deps.sender.snapshot()
+	roleGroups := deps.sender.roleGroups()
+	normalSent := make([]string, 0)
+	roleSent := make([]string, 0)
+	for i, group := range groups {
+		if len(roleGroups[i]) == 0 {
+			normalSent = append(normalSent, group[0].ID)
+		} else {
+			roleSent = append(roleSent, group[0].ID)
+		}
+	}
+	wantNormal := []string{"afc", "semi-sr", "jr-web"}
+	if !reflect.DeepEqual(normalSent, wantNormal) {
+		t.Fatalf("normal deliveries = %v, want %v", normalSent, wantNormal)
+	}
+	wantRoles := []string{"semi-sr", "jr-web"}
+	if !reflect.DeepEqual(roleSent, wantRoles) {
+		t.Fatalf("role alert deliveries = %v, want %v", roleSent, wantRoles)
+	}
+}
+
+func TestBestKeywordMatchPrefersStrongerZoneAcrossVariants(t *testing.T) {
+	matcher := fullTestMatcher(t, lingua.Spanish)
+	gray := jobRecord("1", "LinkedIn", "Analista", "Acme")
+	gray.Description = "Oportunidad de desarrollo profesional."
+	green := jobRecord("2", "Get on Board", "Desarrollador Backend", "Acme")
+	green.Description = "API en Go."
+
+	res := bestKeywordMatch(matcher, []job.Job{gray, green}, []string{"desarrollo", "backend"})
+	if res.Zone != matching.ZoneGreen || res.Keyword != "backend" {
+		t.Fatalf("bestKeywordMatch() = %#v, want ZoneGreen backend", res)
 	}
 }

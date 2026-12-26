@@ -68,16 +68,24 @@ func sortedCues(values map[string]struct{}) []string {
 // negates reports whether a negating cue, rather than a later reset marker,
 // governs the keyword occurrence that starts at termStart.
 func (f *negationFilter) negates(normalizedText string, termStart int) bool {
+	return f.negatesIgnoring(normalizedText, termStart, nil)
+}
+
+// negatesIgnoring behaves like negates while skipping cues listed in ignored
+// (used so phrases like "sin experiencia" affirm rather than negate junior cues).
+func (f *negationFilter) negatesIgnoring(
+	normalizedText string, termStart int, ignored map[string]struct{},
+) bool {
 	if f == nil || len(f.phrases)+len(f.direct)+len(f.resets) == 0 {
 		return false
 	}
 	prefix := sentencePrefix(normalizedText, termStart)
 
-	candidate, hasCandidate, direct := f.lastNegation(prefix)
+	candidate, hasCandidate, direct := f.lastNegation(prefix, ignored)
 	if !hasCandidate {
 		return false
 	}
-	if reset, ok := lastCue(prefix, f.resets); ok && reset.end > candidate.end {
+	if reset, ok := lastCue(prefix, f.resets, nil); ok && reset.end > candidate.end {
 		return false
 	}
 
@@ -89,9 +97,11 @@ func (f *negationFilter) negates(normalizedText string, termStart int) bool {
 	return len(strings.Fields(prefix[candidate.end:])) <= limit
 }
 
-func (f *negationFilter) lastNegation(prefix string) (cueMatch, bool, bool) {
-	phrase, hasPhrase := lastCue(prefix, f.phrases)
-	word, hasWord := lastCue(prefix, f.direct)
+func (f *negationFilter) lastNegation(
+	prefix string, ignored map[string]struct{},
+) (cueMatch, bool, bool) {
+	phrase, hasPhrase := lastCue(prefix, f.phrases, ignored)
+	word, hasWord := lastCue(prefix, f.direct, ignored)
 	switch {
 	case hasPhrase && hasWord && word.end > phrase.end:
 		return word, true, true
@@ -104,10 +114,13 @@ func (f *negationFilter) lastNegation(prefix string) (cueMatch, bool, bool) {
 	}
 }
 
-func lastCue(text string, cues []string) (cueMatch, bool) {
+func lastCue(text string, cues []string, ignored map[string]struct{}) (cueMatch, bool) {
 	var best cueMatch
 	found := false
 	for _, cue := range cues {
+		if _, skip := ignored[cue]; skip {
+			continue
+		}
 		for offset := 0; offset <= len(text)-len(cue); {
 			index := strings.Index(text[offset:], cue)
 			if index < 0 {
@@ -115,7 +128,8 @@ func lastCue(text string, cues []string) (cueMatch, bool) {
 			}
 			start := offset + index
 			end := start + len(cue)
-			if !hasWordBefore(text, start) && !hasWordAfter(text, end) {
+			if !hasWordBefore(text, start) && !hasWordAfter(text, end) &&
+				!startsIgnoredCue(text, start, ignored) {
 				if !found || end > best.end {
 					best = cueMatch{start: start, end: end}
 					found = true
@@ -125,6 +139,24 @@ func lastCue(text string, cues []string) (cueMatch, bool) {
 		}
 	}
 	return best, found
+}
+
+// startsIgnoredCue prevents a single-word direct cue such as "no" from firing
+// when it actually begins an ignored phrase such as "no experience".
+func startsIgnoredCue(text string, start int, ignored map[string]struct{}) bool {
+	if len(ignored) == 0 {
+		return false
+	}
+	for phrase := range ignored {
+		if !strings.HasPrefix(text[start:], phrase) {
+			continue
+		}
+		end := start + len(phrase)
+		if !hasWordAfter(text, end) {
+			return true
+		}
+	}
+	return false
 }
 
 func sentencePrefix(normalizedText string, termStart int) string {

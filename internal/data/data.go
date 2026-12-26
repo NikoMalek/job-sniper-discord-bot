@@ -22,6 +22,8 @@ const (
 	keywordAliasesFile              = "keyword_aliases.json"
 	blacklistKeywordAliasGroupsFile = "blacklist_keyword_alias_groups.json"
 	negationCuesFile                = "negation_cues.json"
+	seniorityCuesFile               = "seniority_cues.json"
+	relevanceCuesFile               = "relevance_cues.json"
 )
 
 // Catalog holds every embedded catalog after parsing and validation.
@@ -39,6 +41,8 @@ type Catalog struct {
 	keywordAliases  map[string][]string
 	blacklistGroups [][]string
 	negationCues    map[string]NegationCues
+	seniorityCues   SeniorityCues
+	relevanceCues   RelevanceCues
 }
 
 // Load reads, parses and validates all embedded JSON catalogs.
@@ -57,6 +61,8 @@ func Load(ctx context.Context) (*Catalog, error) {
 		keywordAliasesFile,
 		blacklistKeywordAliasGroupsFile,
 		negationCuesFile,
+		seniorityCuesFile,
+		relevanceCuesFile,
 	}
 	for _, name := range files {
 		if err := ctx.Err(); err != nil {
@@ -100,6 +106,10 @@ func Load(ctx context.Context) (*Catalog, error) {
 			catalog.blacklistGroups, err = parseBlacklistGroups(raw)
 		case negationCuesFile:
 			catalog.negationCues, err = parseNegationCues(raw)
+		case seniorityCuesFile:
+			catalog.seniorityCues, err = parseSeniorityCues(raw)
+		case relevanceCuesFile:
+			catalog.relevanceCues, err = parseRelevanceCues(raw)
 		}
 		if err != nil {
 			return nil, err
@@ -193,4 +203,20 @@ func (c *Catalog) NegationCues() map[string]NegationCues {
 		}
 	}
 	return cues
+}
+
+// SeniorityCues returns a copy of the seniority veto and junior profile cues.
+func (c *Catalog) SeniorityCues() SeniorityCues {
+	return SeniorityCues{
+		HighSeniorityVetoes: append([]string(nil), c.seniorityCues.HighSeniorityVetoes...),
+		JuniorCues:          append([]string(nil), c.seniorityCues.JuniorCues...),
+	}
+}
+
+// RelevanceCues returns a copy of the generic keywords and boilerplate cues.
+func (c *Catalog) RelevanceCues() RelevanceCues {
+	return RelevanceCues{
+		GenericKeywords: append([]string(nil), c.relevanceCues.GenericKeywords...),
+		BoilerplateCues: append([]string(nil), c.relevanceCues.BoilerplateCues...),
+	}
 }

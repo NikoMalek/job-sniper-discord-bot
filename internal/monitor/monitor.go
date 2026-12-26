@@ -30,6 +30,20 @@ const (
 	DefaultFlushConcurrency = 2
 )
 
+// GrayZoneAction controls how delivery handles ZoneGray matches before
+// RelevanceJudge is wired in.
+type GrayZoneAction string
+
+const (
+	// GrayZoneAllow delivers ZoneGray matches while tagging them in logs.
+	GrayZoneAllow GrayZoneAction = "allow"
+	// GrayZoneSkip skips ZoneGray matches.
+	GrayZoneSkip GrayZoneAction = "skip"
+	// DefaultGrayZoneAction keeps ZoneGray matches flowing until RelevanceJudge
+	// evaluates them.
+	DefaultGrayZoneAction = GrayZoneAllow
+)
+
 // Store is the narrow persistence contract used by the monitor.
 type Store interface {
 	GetMonitorConfigs(ctx context.Context) ([]store.GuildMonitorConfig, error)
@@ -92,22 +106,23 @@ type Sleeper interface {
 
 // Options holds the monitor dependencies and timing configuration.
 type Options struct {
-	Store      Store
-	Portals    PortalLookup
-	Channels   ChannelResolver
-	Sender     JobSender
-	Roles      RoleResolver
-	Matcher    *matching.Matcher
-	Interval   time.Duration
-	Coalesce   time.Duration
-	SendPause  time.Duration
-	Retention  float64
-	Ready      <-chan struct{}
-	Sleeper    Sleeper
-	Now        func() time.Time
-	Logger     *slog.Logger
-	MaxPortals int
-	MaxFlushes int
+	Store          Store
+	Portals        PortalLookup
+	Channels       ChannelResolver
+	Sender         JobSender
+	Roles          RoleResolver
+	Matcher        *matching.Matcher
+	GrayZoneAction GrayZoneAction
+	Interval       time.Duration
+	Coalesce       time.Duration
+	SendPause      time.Duration
+	Retention      float64
+	Ready          <-chan struct{}
+	Sleeper        Sleeper
+	Now            func() time.Time
+	Logger         *slog.Logger
+	MaxPortals     int
+	MaxFlushes     int
 }
 
 type portalKey struct {
@@ -150,22 +165,23 @@ func (s *semaphore) release() {
 
 // Monitor schedules portal tasks and coalesces their results by guild.
 type Monitor struct {
-	store     Store
-	portals   PortalLookup
-	channels  ChannelResolver
-	sender    JobSender
-	roles     RoleResolver
-	matcher   *matching.Matcher
-	interval  time.Duration
-	coalesce  time.Duration
-	sendPause time.Duration
-	retention float64
-	ready     <-chan struct{}
-	sleeper   Sleeper
-	now       func() time.Time
-	log       *slog.Logger
-	portalSem *semaphore
-	flushSem  *semaphore
+	store          Store
+	portals        PortalLookup
+	channels       ChannelResolver
+	sender         JobSender
+	roles          RoleResolver
+	matcher        *matching.Matcher
+	grayZoneAction GrayZoneAction
+	interval       time.Duration
+	coalesce       time.Duration
+	sendPause      time.Duration
+	retention      float64
+	ready          <-chan struct{}
+	sleeper        Sleeper
+	now            func() time.Time
+	log            *slog.Logger
+	portalSem      *semaphore
+	flushSem       *semaphore
 
 	mu             sync.Mutex
 	root           context.Context
@@ -196,6 +212,13 @@ func New(ctx context.Context, options Options) (*Monitor, error) {
 			return nil, fmt.Errorf("monitor: load matcher: %w", err)
 		}
 		matcher = loaded
+	}
+	grayZoneAction := options.GrayZoneAction
+	if grayZoneAction == "" {
+		grayZoneAction = DefaultGrayZoneAction
+	}
+	if grayZoneAction != GrayZoneAllow && grayZoneAction != GrayZoneSkip {
+		return nil, fmt.Errorf("monitor: invalid gray zone action %q", grayZoneAction)
 	}
 	interval := options.Interval
 	if interval <= 0 {
@@ -240,6 +263,7 @@ func New(ctx context.Context, options Options) (*Monitor, error) {
 		sender:         options.Sender,
 		roles:          options.Roles,
 		matcher:        matcher,
+		grayZoneAction: grayZoneAction,
 		interval:       interval,
 		coalesce:       coalesce,
 		sendPause:      sendPause,
