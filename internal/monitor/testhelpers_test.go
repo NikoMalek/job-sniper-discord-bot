@@ -108,6 +108,9 @@ type fakeStore struct {
 	roleAlerts          map[int64][]store.RoleAlert
 	roleChannels        map[int64]*int64
 	deactivatedRoles    []roleKey
+
+	guildCVs    map[int64][]store.GuildCV
+	guildCVsErr error
 }
 
 type roleKey struct {
@@ -214,6 +217,25 @@ func (s *fakeStore) IsExperimentalEnabled(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.experimentalEnabled, nil
+}
+
+func (s *fakeStore) ListGuildCVs(
+	_ context.Context, guildID int64, activeOnly bool,
+) ([]store.GuildCV, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.guildCVsErr != nil {
+		return nil, s.guildCVsErr
+	}
+	rows := s.guildCVs[guildID]
+	result := make([]store.GuildCV, 0, len(rows))
+	for _, row := range rows {
+		if activeOnly && !row.Active {
+			continue
+		}
+		result = append(result, row)
+	}
+	return result, nil
 }
 
 func (s *fakeStore) GetRoleAlerts(

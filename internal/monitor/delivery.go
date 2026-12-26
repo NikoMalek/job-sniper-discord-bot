@@ -9,6 +9,7 @@ import (
 
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/dedupe"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/job"
+	"github.com/NikoMalek/job-sniper-discord-bot/internal/keywords"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/matching"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/store"
 )
@@ -21,6 +22,7 @@ type deliveryCounters struct {
 	alreadySeen           int
 	languageSkips         int
 	keywordSkips          int
+	cvKeywordSkips        int
 	blacklistSkips        int
 	blacklistKeywordSkips int
 	blacklistOriginSkips  int
@@ -216,6 +218,27 @@ func (m *Monitor) deliver(
 			continue
 		}
 
+		// Filtro por keywords del CV del usuario (Parte 4): va justo después
+		// del filtro del servidor y antes de cualquier paso de IA. Los
+		// servidores sin CVs activos no se ven afectados.
+		filtered, err := m.filterByUserKeywords(ctx, config.GuildID, allowed)
+		if err != nil {
+			m.log.Warn(fmt.Sprintf(
+				"Guild %d: CV keyword filter unavailable, delivering without it: %v",
+				config.GuildID, err,
+			))
+		} else if len(filtered) < len(allowed) {
+			counters.cvKeywordSkips += len(allowed) - len(filtered)
+			m.log.Info(fmt.Sprintf(
+				"Guild %d: CV keywords kept %d of %d job(s) in group [%s]",
+				config.GuildID, len(filtered), len(allowed), label,
+			))
+			allowed = filtered
+			if len(allowed) == 0 {
+				continue
+			}
+		}
+
 		roleTargets, err := m.roleDeliveries(
 			ctx, config.GuildID, roleAlerts, roleChannel, normalChannelID, allowed,
 		)
@@ -308,15 +331,16 @@ func (m *Monitor) deliver(
 	m.log.Info(fmt.Sprintf(
 		"Guild %d flush finished: portals=%s sent_by_source=%s unique=%d "+
 			"sent_messages=%d sent_variants=%d duplicate_groups=%d grouped_jobs=%d "+
-			"already_seen=%d language_skips=%d keyword_skips=%d blacklist_skips=%d "+
-			"blacklist_keyword_skips=%d blacklist_origin_skips=%d send_failures=%d "+
-			"role_alerts_sent=%d role_alerts_failed=%d",
+			"already_seen=%d language_skips=%d keyword_skips=%d cv_keyword_skips=%d "+
+			"blacklist_skips=%d blacklist_keyword_skips=%d blacklist_origin_skips=%d "+
+			"send_failures=%d role_alerts_sent=%d role_alerts_failed=%d",
 		config.GuildID, joinCounts(scrapedBySource, sourceOrder),
 		joinCounts(sentBySource, sentOrder), len(unique),
 		counters.sentMessages, counters.sentVariants, counters.duplicateGroups,
 		counters.groupedJobs, counters.alreadySeen, counters.languageSkips,
-		counters.keywordSkips, counters.blacklistSkips, counters.blacklistKeywordSkips,
-		counters.blacklistOriginSkips, counters.sendFailures,
+		counters.keywordSkips, counters.cvKeywordSkips, counters.blacklistSkips,
+		counters.blacklistKeywordSkips, counters.blacklistOriginSkips,
+		counters.sendFailures,
 		counters.roleAlertsSent, counters.roleAlertsFailed,
 	))
 	return nil
@@ -516,6 +540,49 @@ func anyMatchesKeyword(
 		}
 	}
 	return false
+}
+
+// filterByUserKeywords keeps the jobs that match the keywords of at least one
+// active CV of the guild (Parte 4). It returns the input unchanged when the
+// guild has no active CVs or none of them carries usable keywords, so guilds
+// without CVs keep the current behavior. CVs with invalid or empty keywords
+// are skipped with a warning.
+func (m *Monitor) filterByUserKeywords(
+	ctx context.Context, guildID int64, jobs []job.Job,
+) ([]job.Job, error) {
+	cvs, err := m.store.ListGuildCVs(ctx, guildID, true)
+	if err != nil {
+		return nil, fmt.Errorf("list guild cvs: %w", err)
+	}
+	if len(cvs) == 0 {
+		return jobs, nil
+	}
+	compiled := make([]keywords.Keywords, 0, len(cvs))
+	for _, entry := range cvs {
+		cvKeywords, err := keywords.ParseKeywords(entry.KeywordsJSON)
+		if err != nil {
+			m.log.Warn(fmt.Sprintf(
+				"Skipping CV %s in guild %d with invalid keywords: %v",
+				entry.CVID, guildID, err,
+			))
+			continue
+		}
+		if len(cvKeywords.KeywordsRol) == 0 && len(cvKeywords.KeywordsSkills) == 0 {
+			continue
+		}
+		compiled = append(compiled, cvKeywords)
+	}
+	if len(compiled) == 0 {
+		return jobs, nil
+	}
+	matcher := keywords.NewMatcher(compiled)
+	filtered := make([]job.Job, 0, len(jobs))
+	for _, record := range jobs {
+		if matcher.Match(record.Title, record.Description).Pass {
+			filtered = append(filtered, record)
+		}
+	}
+	return filtered, nil
 }
 
 func joinCounts(counts map[string]int, order []string) string {

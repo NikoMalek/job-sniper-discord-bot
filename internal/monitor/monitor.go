@@ -39,6 +39,7 @@ type Store interface {
 	CleanupNotifiedJobs(ctx context.Context, hours ...float64) (int64, error)
 	CleanupTrackedJobs(ctx context.Context, hours ...float64) (int64, error)
 	IsExperimentalEnabled(ctx context.Context, guildID int64) (bool, error)
+	ListGuildCVs(ctx context.Context, guildID int64, activeOnly bool) ([]store.GuildCV, error)
 	GetRoleAlerts(ctx context.Context, guildID int64) ([]store.RoleAlert, error)
 	GetRoleAlertChannel(ctx context.Context, guildID int64) (*int64, error)
 	DeactivateRoleAlert(ctx context.Context, guildID, roleID int64) error
