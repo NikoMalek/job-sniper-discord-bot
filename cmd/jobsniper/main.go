@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -11,7 +12,9 @@ import (
 
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/bot"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/config"
+	"github.com/NikoMalek/job-sniper-discord-bot/internal/cv"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/data"
+	"github.com/NikoMalek/job-sniper-discord-bot/internal/llm"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/matching"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/monitor"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/notifier"
@@ -57,6 +60,18 @@ func run(ctx context.Context) (err error) {
 		}
 	}()
 
+	// Cadenas de LLM (Partes 2 y 3). LLM_CV_CHAIN ya viene filtrada por
+	// proveedores con SupportsPDF(); se usa exclusivamente para extraer CVs.
+	chains, err := llm.LoadChains()
+	if err != nil {
+		return fmt.Errorf("load LLM chains: %w", err)
+	}
+	cvChain := llm.NewLLMChainProvider(chains, chains.CVAliases, database, llm.ChainOptions{
+		UsageKind: "cv_extract",
+	})
+	httpClient := &http.Client{Timeout: 20 * time.Second}
+	cvService := cv.NewService(database, cvChain, httpClient, nil, "")
+
 	catalog, err := data.Load(ctx)
 	if err != nil {
 		return fmt.Errorf("load catalogs: %w", err)
@@ -72,6 +87,7 @@ func run(ctx context.Context) (err error) {
 		Catalog:           catalog,
 		Matcher:           matcher,
 		ExperimentalStore: database,
+		CV:                cvService,
 	})
 	if err != nil {
 		return fmt.Errorf("create Discord client: %w", err)

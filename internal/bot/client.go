@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/config"
+	"github.com/NikoMalek/job-sniper-discord-bot/internal/cv"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/data"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/matching"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/scrapers"
@@ -64,6 +65,7 @@ type ClientOptions struct {
 	ExperimentalStore ExperimentalStore
 	ExperimentalRoles RoleResolver
 	Experimental      *Experimental
+	CV                *cv.Service
 }
 
 // Client owns the Discord session and dispatches guild events and commands.
@@ -78,6 +80,7 @@ type Client struct {
 	sender            InteractionSender
 	experimental      *Experimental
 	experimentalStore ExperimentalStore
+	cv                *cv.Service
 
 	mu                 sync.Mutex
 	ctx                context.Context
@@ -161,6 +164,7 @@ func NewClient(options ClientOptions) (*Client, error) {
 		appLookup:         appLookup,
 		sender:            sender,
 		experimentalStore: experimentalStore,
+		cv:                options.CV,
 		ctx:               context.Background(),
 		responded:         make(map[string]bool),
 		ready:             make(chan struct{}),
@@ -266,6 +270,7 @@ func (c *Client) RegisterCommands(ctx context.Context) error {
 	}
 	commands := AdminCommandDefinitions(PortalChoices(c.registry))
 	commands = append(commands, GlobalCommandDefinitions()...)
+	commands = append(commands, CVCommandDefinitions()...)
 	if err := c.registrar.RegisterCommands(ctx, appID, "", commands); err != nil {
 		return fmt.Errorf("bulk overwrite commands: %w", err)
 	}
@@ -488,7 +493,7 @@ func (c *Client) handleApplicationCommand(ctx context.Context, interaction *disc
 		c.respond(ctx, interaction, c.admin.ErrorResponse(ErrPermissionDenied))
 		return
 	}
-	response, err := c.dispatch(ctx, parseSnowflake(interaction.GuildID), data)
+	response, err := c.dispatch(ctx, parseSnowflake(interaction.GuildID), interaction, data)
 	if err != nil {
 		response = c.admin.ErrorResponse(err)
 	}
@@ -669,6 +674,7 @@ func optionInt(data discordgo.ApplicationCommandInteractionData, name string) in
 func (c *Client) dispatch(
 	ctx context.Context,
 	guildID int64,
+	interaction *discordgo.Interaction,
 	data discordgo.ApplicationCommandInteractionData,
 ) (Response, error) {
 	switch data.Name {
@@ -734,6 +740,8 @@ func (c *Client) dispatch(
 		return c.admin.ListKeywords(ctx, guildID)
 	case "status":
 		return c.admin.Status(ctx, guildID)
+	case "cv":
+		return c.handleCV(ctx, interaction, data)
 	default:
 		return Response{}, fmt.Errorf("unknown command %q", data.Name)
 	}

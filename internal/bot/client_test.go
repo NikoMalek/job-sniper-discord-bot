@@ -225,7 +225,7 @@ func TestRegisterCommandsUsesResolvedAppIDAndGlobalScope(t *testing.T) {
 	if resolver.id != "app-1" || registrar.appID != "app-1" || registrar.guildID != "" {
 		t.Fatalf("registrar call = %q, %q (resolver %q)", registrar.appID, registrar.guildID, resolver.id)
 	}
-	if got, want := len(registrar.commands), 24; got != want {
+	if got, want := len(registrar.commands), 25; got != want {
 		t.Fatalf("registered %d commands, want %d", got, want)
 	}
 	if client.applicationID != "app-1" {
@@ -459,7 +459,7 @@ func TestSnowflakeHelpers(t *testing.T) {
 
 func TestDispatchUsesGuildFromInteraction(t *testing.T) {
 	client, st, _, _, _ := newTestClient(t)
-	response, err := client.dispatch(context.Background(), 77, discordgo.ApplicationCommandInteractionData{
+	response, err := client.dispatch(context.Background(), 77, &discordgo.Interaction{}, discordgo.ApplicationCommandInteractionData{
 		Name: "set-channel",
 		Options: []*discordgo.ApplicationCommandInteractionDataOption{
 			{Name: "channel", Type: discordgo.ApplicationCommandOptionChannel, Value: "88"},
@@ -478,7 +478,7 @@ func TestDispatchUsesGuildFromInteraction(t *testing.T) {
 
 func TestDispatchUnknownCommand(t *testing.T) {
 	client, _, _, _, _ := newTestClient(t)
-	_, err := client.dispatch(context.Background(), 1, discordgo.ApplicationCommandInteractionData{Name: "missing"})
+	_, err := client.dispatch(context.Background(), 1, &discordgo.Interaction{}, discordgo.ApplicationCommandInteractionData{Name: "missing"})
 	if err == nil {
 		t.Fatal("dispatch(unknown) error = nil, want error")
 	}
