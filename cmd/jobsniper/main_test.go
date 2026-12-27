@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/config"
+	"github.com/NikoMalek/job-sniper-discord-bot/internal/judge"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/profiler"
 )
 
@@ -192,6 +193,61 @@ func TestKeywordProfilerConfigRejectsInvalidValues(t *testing.T) {
 			t.Setenv(tt.key, tt.value)
 			if _, err := keywordProfilerConfig(); err == nil {
 				t.Fatalf("keywordProfilerConfig() error = nil, want error for %s=%q", tt.key, tt.value)
+			}
+		})
+	}
+}
+
+func TestRelevanceJudgeConfigUsesDefaultsWhenEnvEmpty(t *testing.T) {
+	t.Setenv("RELEVANCE_JUDGE_MODE", "")
+	t.Setenv("RELEVANCE_JUDGE_DAILY_BUDGET", "")
+	t.Setenv("RELEVANCE_JUDGE_MAX_BATCH", "")
+	cfg, mode, err := relevanceJudgeConfig()
+	if err != nil {
+		t.Fatalf("relevanceJudgeConfig() error = %v", err)
+	}
+	if mode != judge.DefaultMode {
+		t.Fatalf("mode = %q, want %q", mode, judge.DefaultMode)
+	}
+	if cfg.DailyBudget != judge.DefaultDailyBudget {
+		t.Fatalf("DailyBudget = %d, want %d", cfg.DailyBudget, judge.DefaultDailyBudget)
+	}
+	if cfg.MaxBatch != judge.DefaultMaxBatch {
+		t.Fatalf("MaxBatch = %d, want %d", cfg.MaxBatch, judge.DefaultMaxBatch)
+	}
+}
+
+func TestRelevanceJudgeConfigReadsEnvironment(t *testing.T) {
+	t.Setenv("RELEVANCE_JUDGE_MODE", "enforce")
+	t.Setenv("RELEVANCE_JUDGE_DAILY_BUDGET", "7")
+	t.Setenv("RELEVANCE_JUDGE_MAX_BATCH", "3")
+	cfg, mode, err := relevanceJudgeConfig()
+	if err != nil {
+		t.Fatalf("relevanceJudgeConfig() error = %v", err)
+	}
+	if mode != judge.ModeEnforce || cfg.DailyBudget != 7 || cfg.MaxBatch != 3 {
+		t.Fatalf("relevanceJudgeConfig() = %+v / %q, want enforce / 7 / 3", cfg, mode)
+	}
+}
+
+func TestRelevanceJudgeConfigRejectsInvalidValues(t *testing.T) {
+	tests := []struct {
+		key   string
+		value string
+	}{
+		{"RELEVANCE_JUDGE_MODE", "invalid"},
+		{"RELEVANCE_JUDGE_DAILY_BUDGET", "abc"},
+		{"RELEVANCE_JUDGE_DAILY_BUDGET", "0"},
+		{"RELEVANCE_JUDGE_MAX_BATCH", "-1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.key+"="+tt.value, func(t *testing.T) {
+			t.Setenv("RELEVANCE_JUDGE_MODE", "")
+			t.Setenv("RELEVANCE_JUDGE_DAILY_BUDGET", "")
+			t.Setenv("RELEVANCE_JUDGE_MAX_BATCH", "")
+			t.Setenv(tt.key, tt.value)
+			if _, _, err := relevanceJudgeConfig(); err == nil {
+				t.Fatalf("relevanceJudgeConfig() error = nil, want error for %s=%q", tt.key, tt.value)
 			}
 		})
 	}

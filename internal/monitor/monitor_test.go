@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -338,16 +339,34 @@ func TestRunOnceSkipsPortalWhenChannelIsUnavailable(t *testing.T) {
 func TestRunOnceLogsCleanupCounts(t *testing.T) {
 	monitor, deps := setupMonitor(t, func(_ *Options, deps *testDeps) {
 		deps.store.cleanupBoth = true
+		deps.store.relevanceCleanupResult = 4
 	})
 	monitor.RunOnce(context.Background())
 	logs := deps.logs.String()
 	for _, want := range []string{
 		"Pruned 2 notification records older than 25 hours",
 		"Pruned 3 tracking tokens older than 25 hours",
+		"Pruned 4 relevance judge cache entries older than 168 hours",
 	} {
 		if !strings.Contains(logs, want) {
 			t.Fatalf("logs do not contain %q:\n%s", want, logs)
 		}
+	}
+	deps.store.mu.Lock()
+	relevanceCleanupCalls := deps.store.relevanceCleanupCalls
+	deps.store.mu.Unlock()
+	if relevanceCleanupCalls != 1 {
+		t.Fatalf("CleanupRelevanceCache calls = %d, want 1", relevanceCleanupCalls)
+	}
+}
+
+func TestRunOnceLogsRelevanceCacheCleanupError(t *testing.T) {
+	monitor, deps := setupMonitor(t, func(_ *Options, deps *testDeps) {
+		deps.store.relevanceCleanupErr = errors.New("database busy")
+	})
+	monitor.RunOnce(context.Background())
+	if logs := deps.logs.String(); !strings.Contains(logs, "Could not prune relevance judge cache") {
+		t.Fatalf("logs do not mention relevance cache cleanup error:\n%s", logs)
 	}
 }
 

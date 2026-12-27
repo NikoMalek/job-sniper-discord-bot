@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/job"
+	"github.com/NikoMalek/job-sniper-discord-bot/internal/judge"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/locations"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/matching"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/scrapers"
@@ -58,6 +59,7 @@ type Store interface {
 	RemoveNotified(ctx context.Context, guildID int64, jobID, source string) error
 	CleanupNotifiedJobs(ctx context.Context, hours ...float64) (int64, error)
 	CleanupTrackedJobs(ctx context.Context, hours ...float64) (int64, error)
+	CleanupRelevanceCache(ctx context.Context, hours ...float64) (int64, error)
 	IsExperimentalEnabled(ctx context.Context, guildID int64) (bool, error)
 	GetRoleAlerts(ctx context.Context, guildID int64) ([]store.RoleAlert, error)
 	GetRoleAlertChannel(ctx context.Context, guildID int64) (*int64, error)
@@ -124,6 +126,18 @@ type KeywordProfiler interface {
 	) ([]matching.KeywordRule, string)
 }
 
+// RelevanceJudge evaluates ambiguous ZoneGray jobs. The concrete
+// implementation is *judge.Judge; nil leaves gray-zone delivery on the
+// deterministic GrayZoneAction policy.
+type RelevanceJudge interface {
+	EvaluateGrayBatch(
+		ctx context.Context,
+		guildSummary string,
+		rules []matching.KeywordRule,
+		jobs []judge.GrayJob,
+	) ([]judge.Verdict, error)
+}
+
 // Options holds the monitor dependencies and timing configuration.
 type Options struct {
 	Store           Store
@@ -133,6 +147,8 @@ type Options struct {
 	Roles           RoleResolver
 	Matcher         *matching.Matcher
 	Profiler        KeywordProfiler
+	Judge           RelevanceJudge
+	JudgeMode       judge.Mode
 	GrayZoneAction  GrayZoneAction
 	Interval        time.Duration
 	Coalesce        time.Duration
@@ -195,6 +211,8 @@ type Monitor struct {
 	roles           RoleResolver
 	matcher         *matching.Matcher
 	profiler        KeywordProfiler
+	judge           RelevanceJudge
+	judgeMode       judge.Mode
 	grayZoneAction  GrayZoneAction
 	interval        time.Duration
 	coalesce        time.Duration
@@ -245,6 +263,10 @@ func New(ctx context.Context, options Options) (*Monitor, error) {
 	}
 	if grayZoneAction != GrayZoneAllow && grayZoneAction != GrayZoneSkip {
 		return nil, fmt.Errorf("monitor: invalid gray zone action %q", grayZoneAction)
+	}
+	judgeMode, err := judge.ParseMode(string(options.JudgeMode))
+	if err != nil {
+		return nil, fmt.Errorf("monitor: %w", err)
 	}
 	interval := options.Interval
 	if interval <= 0 {
@@ -298,6 +320,8 @@ func New(ctx context.Context, options Options) (*Monitor, error) {
 		roles:           options.Roles,
 		matcher:         matcher,
 		profiler:        options.Profiler,
+		judge:           options.Judge,
+		judgeMode:       judgeMode,
 		grayZoneAction:  grayZoneAction,
 		interval:        interval,
 		coalesce:        coalesce,
@@ -384,6 +408,15 @@ func (m *Monitor) RunOnce(ctx context.Context) {
 		m.log.Info(fmt.Sprintf(
 			"Pruned %d tracking tokens older than %.0f hours",
 			expired, m.retention,
+		))
+	}
+	prunedJudge, err := m.store.CleanupRelevanceCache(ctx)
+	if err != nil {
+		m.log.Error(fmt.Sprintf("Could not prune relevance judge cache: %v", err))
+	} else if prunedJudge > 0 {
+		m.log.Info(fmt.Sprintf(
+			"Pruned %d relevance judge cache entries older than %.0f hours",
+			prunedJudge, store.RelevanceCacheRetentionHours,
 		))
 	}
 	m.log.Info(fmt.Sprintf(

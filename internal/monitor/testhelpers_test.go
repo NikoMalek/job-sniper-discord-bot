@@ -91,18 +91,21 @@ func (d fakeDetector) DetectLanguageOf(string) (lingua.Language, bool) {
 }
 
 type fakeStore struct {
-	mu           sync.Mutex
-	configs      []store.GuildMonitorConfig
-	configErr    error
-	notified     map[store.NotifiedKey]struct{}
-	markErr      map[store.NotifiedKey]error
-	removeErr    error
-	getKeysErr   error
-	cleanupErr   error
-	cleanupBoth  bool
-	cleanupCalls int
-	marks        []store.NotifiedKey
-	removals     []store.NotifiedKey
+	mu                     sync.Mutex
+	configs                []store.GuildMonitorConfig
+	configErr              error
+	notified               map[store.NotifiedKey]struct{}
+	markErr                map[store.NotifiedKey]error
+	removeErr              error
+	getKeysErr             error
+	cleanupErr             error
+	cleanupBoth            bool
+	cleanupCalls           int
+	relevanceCleanupCalls  int
+	relevanceCleanupResult int64
+	relevanceCleanupErr    error
+	marks                  []store.NotifiedKey
+	removals               []store.NotifiedKey
 
 	experimentalEnabled bool
 	roleAlerts          map[int64][]store.RoleAlert
@@ -199,6 +202,18 @@ func (s *fakeStore) CleanupTrackedJobs(
 		return 3, nil
 	}
 	return 0, nil
+}
+
+func (s *fakeStore) CleanupRelevanceCache(
+	_ context.Context, hours ...float64,
+) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.relevanceCleanupCalls++
+	if s.relevanceCleanupErr != nil {
+		return 0, s.relevanceCleanupErr
+	}
+	return s.relevanceCleanupResult, nil
 }
 
 func (s *fakeStore) snapshot() ([]store.NotifiedKey, []store.NotifiedKey) {

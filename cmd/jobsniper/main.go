@@ -14,6 +14,7 @@ import (
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/bot"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/config"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/data"
+	"github.com/NikoMalek/job-sniper-discord-bot/internal/judge"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/llm"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/matching"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/monitor"
@@ -77,6 +78,16 @@ func run(ctx context.Context) (err error) {
 		return err
 	}
 	keywordProfiler := profiler.NewKeywordProfiler(database, llmClient, profilerConfig)
+	judgeConfig, judgeMode, err := relevanceJudgeConfig()
+	if err != nil {
+		return err
+	}
+	relevanceJudge := judge.New(database, llmClient, judgeConfig)
+	llmEnabled := llmClient != nil && llmClient.Enabled()
+	slog.Info(fmt.Sprintf(
+		"Relevance judge configured: mode=%s daily_budget=%d max_batch=%d llm_enabled=%t",
+		judgeMode, judgeConfig.DailyBudget, judgeConfig.MaxBatch, llmEnabled,
+	))
 	queued, err := keywordProfiler.EnqueueMissingGuilds(ctx)
 	if err != nil {
 		slog.Warn("Could not enqueue missing keyword profiles", "error", err)
@@ -106,16 +117,18 @@ func run(ctx context.Context) (err error) {
 		Tracking: database,
 	})
 	mon, err := monitor.New(ctx, monitor.Options{
-		Store:    database,
-		Portals:  monitor.NewRegistryPortals(registry),
-		Channels: bot.NewDiscordChannelResolver(session),
-		Sender:   jobSender,
-		Roles:    roleResolver,
-		Matcher:  matcher,
-		Profiler: keywordProfiler,
-		Interval: intervalDuration(settings.CheckIntervalMinutes),
-		Ready:    client.Ready(),
-		Logger:   slog.Default(),
+		Store:     database,
+		Portals:   monitor.NewRegistryPortals(registry),
+		Channels:  bot.NewDiscordChannelResolver(session),
+		Sender:    jobSender,
+		Roles:     roleResolver,
+		Matcher:   matcher,
+		Profiler:  keywordProfiler,
+		Judge:     relevanceJudge,
+		JudgeMode: judgeMode,
+		Interval:  intervalDuration(settings.CheckIntervalMinutes),
+		Ready:     client.Ready(),
+		Logger:    slog.Default(),
 	})
 	if err != nil {
 		return fmt.Errorf("create monitor: %w", err)
@@ -186,6 +199,28 @@ func keywordProfilerConfig() (profiler.Config, error) {
 		Debounce:         debounce,
 		GuildHourlyLimit: limit,
 	}, nil
+}
+
+// relevanceJudgeConfig reads the optional RELEVANCE_JUDGE_* environment
+// variables. An empty mode defaults to shadow; invalid values fail startup.
+func relevanceJudgeConfig() (judge.Config, judge.Mode, error) {
+	budget, err := envIntLookup(os.LookupEnv, "RELEVANCE_JUDGE_DAILY_BUDGET", judge.DefaultDailyBudget)
+	if err != nil {
+		return judge.Config{}, "", err
+	}
+	maxBatch, err := envIntLookup(os.LookupEnv, "RELEVANCE_JUDGE_MAX_BATCH", judge.DefaultMaxBatch)
+	if err != nil {
+		return judge.Config{}, "", err
+	}
+	rawMode, _ := os.LookupEnv("RELEVANCE_JUDGE_MODE")
+	mode, err := judge.ParseMode(rawMode)
+	if err != nil {
+		return judge.Config{}, "", fmt.Errorf("RELEVANCE_JUDGE_MODE: %w", err)
+	}
+	return judge.Config{
+		DailyBudget: budget,
+		MaxBatch:    maxBatch,
+	}, mode, nil
 }
 
 // envIntLookup reads a positive integer environment variable, returning
