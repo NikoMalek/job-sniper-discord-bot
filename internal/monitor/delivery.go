@@ -154,6 +154,7 @@ func (m *Monitor) deliver(
 	var counters deliveryCounters
 	sentBySource := make(map[string]int)
 	sentOrder := make([]string, 0)
+	rules := m.keywordRules(ctx, config)
 
 	for _, group := range groups {
 		if err := ctx.Err(); err != nil {
@@ -219,7 +220,7 @@ func (m *Monitor) deliver(
 				strings.Join(config.Languages, ","), languageNote,
 			))
 		}
-		groupMatch := bestKeywordMatch(m.matcher, allowed, config.Keywords)
+		groupMatch := bestKeywordMatch(m.matcher, allowed, config.Keywords, rules)
 		switch groupMatch.Zone {
 		case matching.ZoneGreen:
 		case matching.ZoneGray:
@@ -598,16 +599,30 @@ func zoneRank(zone matching.MatchZone) int {
 	}
 }
 
+// keywordRules resolves the profiler rules for a guild's keywords. Without a
+// profiler (or without keywords) it returns nil, and the matcher falls back
+// to its default Go heuristic rules.
+func (m *Monitor) keywordRules(
+	ctx context.Context, config store.GuildMonitorConfig,
+) []matching.KeywordRule {
+	if m.profiler == nil || len(config.Keywords) == 0 {
+		return nil
+	}
+	rules, _ := m.profiler.BuildRules(ctx, config.GuildID, config.Keywords)
+	return rules
+}
+
 // bestKeywordMatch evaluates every job in the group and returns the strongest
 // match by zone (ZoneGreen > ZoneGray > ZoneRed), preserving first-seen order
-// within the same zone.
+// within the same zone. When rules are supplied (from the keyword profiler)
+// they replace the matcher's default heuristic rules.
 func bestKeywordMatch(
-	matcher *matching.Matcher, jobs []job.Job, keywords []string,
+	matcher *matching.Matcher, jobs []job.Job, keywords []string, rules []matching.KeywordRule,
 ) matching.MatchResult {
 	best := matching.MatchResult{Zone: matching.ZoneRed, Reason: "no keyword match"}
 	hasResult := false
 	for _, record := range jobs {
-		result := matcher.EvaluateKeywords(record, keywords)
+		result := evaluateKeywordMatch(matcher, record, keywords, rules)
 		if result.Zone == matching.ZoneGreen {
 			return result
 		}
@@ -617,6 +632,17 @@ func bestKeywordMatch(
 		}
 	}
 	return best
+}
+
+// evaluateKeywordMatch evaluates one job with the profiler rules when
+// available, falling back to the matcher's default heuristic keywords.
+func evaluateKeywordMatch(
+	matcher *matching.Matcher, record job.Job, keywords []string, rules []matching.KeywordRule,
+) matching.MatchResult {
+	if len(rules) > 0 {
+		return matcher.EvaluateKeywordsWithRules(record, rules)
+	}
+	return matcher.EvaluateKeywords(record, keywords)
 }
 
 // bestRoleAlertMatch evaluates a role alert across the group and returns the

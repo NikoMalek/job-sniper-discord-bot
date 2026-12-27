@@ -261,6 +261,81 @@ func (s *fakeStore) DeactivateRoleAlert(
 	return nil
 }
 
+type fakeKeywordProfiler struct {
+	mu sync.Mutex
+
+	processCalls   []int
+	processErr     error
+	blockUntilDone bool
+
+	buildCalls []profilerBuildCall
+	rules      []matching.KeywordRule
+	summary    string
+}
+
+type profilerBuildCall struct {
+	guildID  int64
+	keywords []string
+}
+
+func (p *fakeKeywordProfiler) ProcessPending(ctx context.Context, maxPerTick int) (int, error) {
+	p.mu.Lock()
+	p.processCalls = append(p.processCalls, maxPerTick)
+	block := p.blockUntilDone
+	err := p.processErr
+	p.mu.Unlock()
+	if block {
+		<-ctx.Done()
+		return 0, ctx.Err()
+	}
+	if err != nil {
+		return 0, err
+	}
+	return maxPerTick, nil
+}
+
+func (p *fakeKeywordProfiler) BuildRules(
+	_ context.Context, guildID int64, keywords []string,
+) ([]matching.KeywordRule, string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.buildCalls = append(p.buildCalls, profilerBuildCall{
+		guildID:  guildID,
+		keywords: append([]string(nil), keywords...),
+	})
+	return append([]matching.KeywordRule(nil), p.rules...), p.summary
+}
+
+func (p *fakeKeywordProfiler) processCallCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.processCalls)
+}
+
+func (p *fakeKeywordProfiler) lastBatch() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.processCalls) == 0 {
+		return 0
+	}
+	return p.processCalls[len(p.processCalls)-1]
+}
+
+func (p *fakeKeywordProfiler) buildCallCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.buildCalls)
+}
+
+func (p *fakeKeywordProfiler) firstBuildCall() (profilerBuildCall, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.buildCalls) == 0 {
+		return profilerBuildCall{}, false
+	}
+	return p.buildCalls[0], true
+}
+
 type fetchCall struct {
 	keywords    []string
 	location    string

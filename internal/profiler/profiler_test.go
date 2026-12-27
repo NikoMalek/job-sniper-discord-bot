@@ -1226,6 +1226,118 @@ func TestBuildRulesPrecedenceGuildOverrideGlobalCacheHeuristic(t *testing.T) {
 	}
 }
 
+func TestProfileViewReturnsHeuristicRulesWithoutProfile(t *testing.T) {
+	ctx := context.Background()
+	clock := newFakeClock(time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC))
+	st := newFakeStore(clock)
+	st.setConfig(7, "backend", "it")
+	p := NewKeywordProfiler(st, nil, Config{Clock: clock})
+
+	view, err := p.ProfileView(ctx, 7, []string{"backend", "it"})
+	if err != nil {
+		t.Fatalf("ProfileView() unexpected error: %v", err)
+	}
+	if len(view.Rules) != 2 {
+		t.Fatalf("ProfileView() returned %d rules, want 2", len(view.Rules))
+	}
+	if view.Rules[0].Keyword != "backend" || view.Rules[0].Weight != "medium" ||
+		view.Rules[0].Policy != "normal" {
+		t.Fatalf("backend rule = %+v, want heuristic medium/normal", view.Rules[0])
+	}
+	if view.Rules[1].Keyword != "it" || view.Rules[1].Weight != "low" ||
+		view.Rules[1].Policy != "context_required" {
+		t.Fatalf("it rule = %+v, want heuristic low/context_required", view.Rules[1])
+	}
+	if view.Summary != "" {
+		t.Fatalf("ProfileView() summary = %q, want empty without profile", view.Summary)
+	}
+	if view.Pending {
+		t.Fatal("ProfileView() pending = true, want false without profile")
+	}
+}
+
+func TestProfileViewReportsPendingAfterMarkDirty(t *testing.T) {
+	ctx := context.Background()
+	clock := newFakeClock(time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC))
+	st := newFakeStore(clock)
+	st.setConfig(7, "backend")
+	p := NewKeywordProfiler(st, nil, Config{Clock: clock})
+
+	if err := p.MarkDirty(ctx, 7, []string{"backend"}); err != nil {
+		t.Fatalf("MarkDirty() unexpected error: %v", err)
+	}
+	view, err := p.ProfileView(ctx, 7, []string{"backend"})
+	if err != nil {
+		t.Fatalf("ProfileView() unexpected error: %v", err)
+	}
+	if !view.Pending {
+		t.Fatal("ProfileView() pending = false, want true after MarkDirty")
+	}
+	if view.Summary != "" {
+		t.Fatalf("ProfileView() summary = %q, want empty while pending", view.Summary)
+	}
+	if len(view.Rules) != 1 || view.Rules[0].Keyword != "backend" {
+		t.Fatalf("ProfileView() rules = %+v, want one backend rule", view.Rules)
+	}
+}
+
+func TestProfileViewShowsSummaryWhenHeuristicProfileSettles(t *testing.T) {
+	ctx := context.Background()
+	clock := newFakeClock(time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC))
+	st := newFakeStore(clock)
+	st.setConfig(7, "backend")
+	p := NewKeywordProfiler(st, nil, Config{Clock: clock})
+
+	queued, err := p.EnqueueMissingGuilds(ctx)
+	if err != nil || queued != 1 {
+		t.Fatalf("EnqueueMissingGuilds() = %d, %v; want 1, nil", queued, err)
+	}
+	processed, err := p.ProcessPending(ctx, 5)
+	if err != nil || processed != 1 {
+		t.Fatalf("ProcessPending() = %d, %v; want 1, nil", processed, err)
+	}
+
+	view, err := p.ProfileView(ctx, 7, []string{"backend"})
+	if err != nil {
+		t.Fatalf("ProfileView() unexpected error: %v", err)
+	}
+	if view.Pending {
+		t.Fatal("ProfileView() pending = true, want false after heuristic fallback")
+	}
+	if want := HeuristicSummary([]string{"backend"}); view.Summary != want {
+		t.Fatalf("ProfileView() summary = %q, want %q", view.Summary, want)
+	}
+}
+
+func TestProfileViewIgnoresProfileForDifferentKeywords(t *testing.T) {
+	ctx := context.Background()
+	clock := newFakeClock(time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC))
+	st := newFakeStore(clock)
+	st.setConfig(7, "backend")
+	p := NewKeywordProfiler(st, nil, Config{Clock: clock})
+
+	if _, err := p.EnqueueMissingGuilds(ctx); err != nil {
+		t.Fatalf("EnqueueMissingGuilds() unexpected error: %v", err)
+	}
+	if _, err := p.ProcessPending(ctx, 5); err != nil {
+		t.Fatalf("ProcessPending() unexpected error: %v", err)
+	}
+
+	view, err := p.ProfileView(ctx, 7, []string{"backend", "cloud"})
+	if err != nil {
+		t.Fatalf("ProfileView() unexpected error: %v", err)
+	}
+	if view.Pending {
+		t.Fatal("ProfileView() pending = true, want false for a changed keyword list")
+	}
+	if view.Summary != "" {
+		t.Fatalf("ProfileView() summary = %q, want empty for a changed keyword list", view.Summary)
+	}
+	if len(view.Rules) != 2 {
+		t.Fatalf("ProfileView() returned %d rules, want 2", len(view.Rules))
+	}
+}
+
 func TestConcurrentMarkDirtyAndProcessPendingPreservesDebounce(t *testing.T) {
 	ctx := context.Background()
 	start := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)

@@ -590,6 +590,52 @@ func (p *KeywordProfiler) processProfile(
 	return true, nil
 }
 
+// KeywordProfileView is the display-oriented snapshot of a guild's keyword
+// profile used by admin commands (for example /list-keywords). It is built
+// exclusively from local data and never calls the LLM.
+type KeywordProfileView struct {
+	// Rules are the resolved matcher rules, one per keyword in the order
+	// supplied (guild profile terms -> global cache -> Go heuristic).
+	Rules []matching.KeywordRule
+	// Summary is the stored profile summary. It is empty when no profile row
+	// matches the current keywords and profile version.
+	Summary string
+	// Pending reports whether a detailed LLM evaluation is still queued for
+	// the current keywords (profile status pending or failed).
+	Pending bool
+}
+
+// ProfileView resolves the display view for a guild's keywords: rules come
+// from BuildRules, Summary only reflects a settled profile (llm_ready or
+// heuristic) whose keywords hash and profile version match the given
+// keywords, and Pending reports a queued evaluation for the current keywords
+// regardless of the stored profile version (rows freshly marked dirty by
+// MarkDirty carry version 0 until they are processed).
+func (p *KeywordProfiler) ProfileView(
+	ctx context.Context, guildID int64, keywords []string,
+) (KeywordProfileView, error) {
+	if err := ctx.Err(); err != nil {
+		return KeywordProfileView{}, fmt.Errorf("read keyword profile view: %w", err)
+	}
+	rules, _ := p.BuildRules(ctx, guildID, keywords)
+	view := KeywordProfileView{Rules: rules}
+	profile, err := p.store.GetGuildKeywordProfile(ctx, guildID)
+	if err != nil {
+		return view, fmt.Errorf("read keyword profile view: %w", err)
+	}
+	if profile != nil && profile.KeywordsHash == ComputeKeywordsHash(keywords) {
+		switch profile.Status {
+		case store.ProfileStatusPending, store.ProfileStatusFailed:
+			view.Pending = true
+		case store.ProfileStatusLLMReady, store.ProfileStatusHeuristic:
+			if profile.ProfileVersion == p.cfg.ProfileVersion {
+				view.Summary = strings.TrimSpace(profile.Summary)
+			}
+		}
+	}
+	return view, nil
+}
+
 // BuildRules resolves matcher rules with precedence per-guild profile terms ->
 // global term cache -> Go heuristic, and returns the best available summary.
 func (p *KeywordProfiler) BuildRules(

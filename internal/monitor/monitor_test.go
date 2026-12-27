@@ -20,6 +20,8 @@ func TestNewAppliesDefaults(t *testing.T) {
 		options.Retention = 0
 		options.MaxPortals = 0
 		options.MaxFlushes = 0
+		options.ProfilerBatch = 0
+		options.ProfilerTimeout = 0
 	})
 	if monitor.interval != DefaultInterval {
 		t.Fatalf("interval = %v, want %v", monitor.interval, DefaultInterval)
@@ -38,6 +40,12 @@ func TestNewAppliesDefaults(t *testing.T) {
 	}
 	if got := cap(monitor.flushSem.tokens); got != DefaultFlushConcurrency {
 		t.Fatalf("flush concurrency = %d, want %d", got, DefaultFlushConcurrency)
+	}
+	if monitor.profilerBatch != DefaultProfilerBatch {
+		t.Fatalf("profiler batch = %d, want %d", monitor.profilerBatch, DefaultProfilerBatch)
+	}
+	if monitor.profilerTimeout != DefaultProfilerTimeout {
+		t.Fatalf("profiler timeout = %v, want %v", monitor.profilerTimeout, DefaultProfilerTimeout)
 	}
 }
 

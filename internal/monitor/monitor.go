@@ -28,6 +28,12 @@ const (
 	DefaultPortalConcurrency = 4
 	// DefaultFlushConcurrency bounds simultaneous guild deliveries.
 	DefaultFlushConcurrency = 2
+	// DefaultProfilerBatch is the default number of pending keyword profiles
+	// resolved per monitoring cycle (staggered backfill).
+	DefaultProfilerBatch = 3
+	// DefaultProfilerTimeout bounds each ProcessPending call inside a cycle so
+	// slow LLM providers never stall the monitoring loop.
+	DefaultProfilerTimeout = 90 * time.Second
 )
 
 // GrayZoneAction controls how delivery handles ZoneGray matches before
@@ -104,25 +110,42 @@ type Sleeper interface {
 	Sleep(ctx context.Context, duration time.Duration) error
 }
 
+// KeywordProfiler is the optional keyword relevance profiler used by the
+// monitor. The concrete implementation is *profiler.KeywordProfiler; when it
+// is nil, delivery keeps the matcher's default Go heuristic rules.
+type KeywordProfiler interface {
+	// ProcessPending resolves up to maxPerTick due keyword profiles and
+	// returns how many were processed.
+	ProcessPending(ctx context.Context, maxPerTick int) (int, error)
+	// BuildRules resolves matcher rules and the guild summary for keywords
+	// (per-guild profile terms -> global cache -> Go heuristic).
+	BuildRules(
+		ctx context.Context, guildID int64, keywords []string,
+	) ([]matching.KeywordRule, string)
+}
+
 // Options holds the monitor dependencies and timing configuration.
 type Options struct {
-	Store          Store
-	Portals        PortalLookup
-	Channels       ChannelResolver
-	Sender         JobSender
-	Roles          RoleResolver
-	Matcher        *matching.Matcher
-	GrayZoneAction GrayZoneAction
-	Interval       time.Duration
-	Coalesce       time.Duration
-	SendPause      time.Duration
-	Retention      float64
-	Ready          <-chan struct{}
-	Sleeper        Sleeper
-	Now            func() time.Time
-	Logger         *slog.Logger
-	MaxPortals     int
-	MaxFlushes     int
+	Store           Store
+	Portals         PortalLookup
+	Channels        ChannelResolver
+	Sender          JobSender
+	Roles           RoleResolver
+	Matcher         *matching.Matcher
+	Profiler        KeywordProfiler
+	GrayZoneAction  GrayZoneAction
+	Interval        time.Duration
+	Coalesce        time.Duration
+	SendPause       time.Duration
+	Retention       float64
+	Ready           <-chan struct{}
+	Sleeper         Sleeper
+	Now             func() time.Time
+	Logger          *slog.Logger
+	MaxPortals      int
+	MaxFlushes      int
+	ProfilerBatch   int
+	ProfilerTimeout time.Duration
 }
 
 type portalKey struct {
@@ -165,23 +188,26 @@ func (s *semaphore) release() {
 
 // Monitor schedules portal tasks and coalesces their results by guild.
 type Monitor struct {
-	store          Store
-	portals        PortalLookup
-	channels       ChannelResolver
-	sender         JobSender
-	roles          RoleResolver
-	matcher        *matching.Matcher
-	grayZoneAction GrayZoneAction
-	interval       time.Duration
-	coalesce       time.Duration
-	sendPause      time.Duration
-	retention      float64
-	ready          <-chan struct{}
-	sleeper        Sleeper
-	now            func() time.Time
-	log            *slog.Logger
-	portalSem      *semaphore
-	flushSem       *semaphore
+	store           Store
+	portals         PortalLookup
+	channels        ChannelResolver
+	sender          JobSender
+	roles           RoleResolver
+	matcher         *matching.Matcher
+	profiler        KeywordProfiler
+	grayZoneAction  GrayZoneAction
+	interval        time.Duration
+	coalesce        time.Duration
+	sendPause       time.Duration
+	retention       float64
+	ready           <-chan struct{}
+	sleeper         Sleeper
+	now             func() time.Time
+	log             *slog.Logger
+	portalSem       *semaphore
+	flushSem        *semaphore
+	profilerBatch   int
+	profilerTimeout time.Duration
 
 	mu             sync.Mutex
 	root           context.Context
@@ -256,28 +282,39 @@ func New(ctx context.Context, options Options) (*Monitor, error) {
 	if maxFlushes <= 0 {
 		maxFlushes = DefaultFlushConcurrency
 	}
+	profilerBatch := options.ProfilerBatch
+	if profilerBatch <= 0 {
+		profilerBatch = DefaultProfilerBatch
+	}
+	profilerTimeout := options.ProfilerTimeout
+	if profilerTimeout <= 0 {
+		profilerTimeout = DefaultProfilerTimeout
+	}
 	return &Monitor{
-		store:          options.Store,
-		portals:        options.Portals,
-		channels:       options.Channels,
-		sender:         options.Sender,
-		roles:          options.Roles,
-		matcher:        matcher,
-		grayZoneAction: grayZoneAction,
-		interval:       interval,
-		coalesce:       coalesce,
-		sendPause:      sendPause,
-		retention:      retention,
-		ready:          options.Ready,
-		sleeper:        sleeper,
-		now:            now,
-		log:            logger,
-		portalSem:      newSemaphore(maxPortals),
-		flushSem:       newSemaphore(maxFlushes),
-		portalTasks:    make(map[portalKey]*taskState),
-		flushTasks:     make(map[int64]*taskState),
-		pending:        make(map[int64][]job.Job),
-		pendingConfigs: make(map[int64]store.GuildMonitorConfig),
+		store:           options.Store,
+		portals:         options.Portals,
+		channels:        options.Channels,
+		sender:          options.Sender,
+		roles:           options.Roles,
+		matcher:         matcher,
+		profiler:        options.Profiler,
+		grayZoneAction:  grayZoneAction,
+		interval:        interval,
+		coalesce:        coalesce,
+		sendPause:       sendPause,
+		retention:       retention,
+		ready:           options.Ready,
+		sleeper:         sleeper,
+		now:             now,
+		log:             logger,
+		portalSem:       newSemaphore(maxPortals),
+		flushSem:        newSemaphore(maxFlushes),
+		profilerBatch:   profilerBatch,
+		profilerTimeout: profilerTimeout,
+		portalTasks:     make(map[portalKey]*taskState),
+		flushTasks:      make(map[int64]*taskState),
+		pending:         make(map[int64][]job.Job),
+		pendingConfigs:  make(map[int64]store.GuildMonitorConfig),
 	}, nil
 }
 
@@ -353,6 +390,32 @@ func (m *Monitor) RunOnce(ctx context.Context) {
 		"Cycle scheduled in %.1fs; portals keep running in the background",
 		m.elapsed(started),
 	))
+	m.processKeywordProfiles(ctx)
+}
+
+// processKeywordProfiles resolves one bounded batch of pending keyword
+// profiles for the current cycle. It runs after the portals are scheduled so
+// slow LLM providers never delay scraping, it is bounded by ProfilerTimeout,
+// and it never fails the cycle: errors are logged and retried on the next
+// cycle. Without a profiler it is a no-op.
+func (m *Monitor) processKeywordProfiles(ctx context.Context) {
+	if m.profiler == nil {
+		return
+	}
+	processCtx, cancel := context.WithTimeout(ctx, m.profilerTimeout)
+	defer cancel()
+	processed, err := m.profiler.ProcessPending(processCtx, m.profilerBatch)
+	if err != nil {
+		m.log.Warn(fmt.Sprintf(
+			"Could not process pending keyword profiles: %v", err,
+		))
+		return
+	}
+	if processed > 0 {
+		m.log.Info(fmt.Sprintf(
+			"Processed %d keyword profiles this cycle", processed,
+		))
+	}
 }
 
 // Wait blocks until all background portal and flush tasks have exited.

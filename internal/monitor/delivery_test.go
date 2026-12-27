@@ -848,7 +848,7 @@ func TestBestKeywordMatchPrefersStrongerZoneAcrossVariants(t *testing.T) {
 	green := jobRecord("2", "Get on Board", "Desarrollador Backend", "Acme")
 	green.Description = "API en Go."
 
-	res := bestKeywordMatch(matcher, []job.Job{gray, green}, []string{"desarrollo", "backend"})
+	res := bestKeywordMatch(matcher, []job.Job{gray, green}, []string{"desarrollo", "backend"}, nil)
 	if res.Zone != matching.ZoneGreen || res.Keyword != "backend" {
 		t.Fatalf("bestKeywordMatch() = %#v, want ZoneGreen backend", res)
 	}

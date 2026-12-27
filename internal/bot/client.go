@@ -55,6 +55,7 @@ type ClientOptions struct {
 	Registry          PortalRegistry
 	Catalog           *data.Catalog
 	Matcher           *matching.Matcher
+	Profiler          KeywordProfiler
 	Admin             *Admin
 	Onboarding        *Onboarding
 	Session           *discordgo.Session
@@ -116,6 +117,7 @@ func NewClient(options ClientOptions) (*Client, error) {
 			Registry: registry,
 			Catalog:  options.Catalog,
 			Matcher:  options.Matcher,
+			Profiler: options.Profiler,
 			Settings: options.Settings,
 			Latency:  func() time.Duration { return session.HeartbeatLatency() },
 		})

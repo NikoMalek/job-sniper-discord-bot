@@ -6,15 +6,19 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/bot"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/config"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/data"
+	"github.com/NikoMalek/job-sniper-discord-bot/internal/llm"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/matching"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/monitor"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/notifier"
+	"github.com/NikoMalek/job-sniper-discord-bot/internal/profiler"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/scrapers"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/store"
 )
@@ -64,6 +68,22 @@ func run(ctx context.Context) (err error) {
 	matcher := matching.NewWithCatalog(catalog, nil)
 	registry := scrapers.DefaultRegistry()
 
+	llmClient, err := loadLLMClient(ctx)
+	if err != nil {
+		return fmt.Errorf("load llm chain: %w", err)
+	}
+	profilerConfig, err := keywordProfilerConfig()
+	if err != nil {
+		return err
+	}
+	keywordProfiler := profiler.NewKeywordProfiler(database, llmClient, profilerConfig)
+	queued, err := keywordProfiler.EnqueueMissingGuilds(ctx)
+	if err != nil {
+		slog.Warn("Could not enqueue missing keyword profiles", "error", err)
+	} else if queued > 0 {
+		slog.Info("Keyword profiles queued for background evaluation", "guilds", queued)
+	}
+
 	client, err := bot.NewClient(bot.ClientOptions{
 		Token:             settings.DiscordBotToken,
 		Settings:          settings,
@@ -71,6 +91,7 @@ func run(ctx context.Context) (err error) {
 		Registry:          registry,
 		Catalog:           catalog,
 		Matcher:           matcher,
+		Profiler:          keywordProfiler,
 		ExperimentalStore: database,
 	})
 	if err != nil {
@@ -91,6 +112,7 @@ func run(ctx context.Context) (err error) {
 		Sender:   jobSender,
 		Roles:    roleResolver,
 		Matcher:  matcher,
+		Profiler: keywordProfiler,
 		Interval: intervalDuration(settings.CheckIntervalMinutes),
 		Ready:    client.Ready(),
 		Logger:   slog.Default(),
@@ -120,6 +142,85 @@ func logStartup(settings config.Settings) {
 		"Starting Job Sniper: database=%s interval=%g min",
 		settings.DBPath, settings.CheckIntervalMinutes,
 	))
+}
+
+// loadLLMClient builds the shared LLM chain from LLM_CHAIN. An empty or
+// missing chain yields a nil client so the bot runs in clean heuristic mode.
+// Provider API keys are never logged.
+func loadLLMClient(ctx context.Context) (llm.Client, error) {
+	configs, err := llm.LoadChain(ctx, "LLM_CHAIN", os.LookupEnv)
+	if err != nil {
+		return nil, err
+	}
+	if len(configs) == 0 {
+		slog.Info("LLM_CHAIN not configured; keyword profiling runs in heuristic mode")
+		return nil, nil
+	}
+	chain, err := llm.NewChain(configs, llm.Options{Name: "LLM_CHAIN"})
+	if err != nil {
+		return nil, fmt.Errorf("build llm chain: %w", err)
+	}
+	slog.Info("LLM chain enabled for keyword profiling", "providers", len(configs))
+	return chain, nil
+}
+
+// keywordProfilerConfig reads the optional KEYWORD_PROFILE_* environment
+// variables to populate profiler.Config, falling back to the profiler
+// defaults when a variable is empty or unset. Invalid values fail startup
+// with a clear message, matching the CHECK_INTERVAL_MINUTES behavior.
+func keywordProfilerConfig() (profiler.Config, error) {
+	budget, err := envIntLookup(os.LookupEnv, "KEYWORD_PROFILE_DAILY_BUDGET", profiler.DefaultDailyBudget)
+	if err != nil {
+		return profiler.Config{}, err
+	}
+	debounce, err := envSecondsLookup(os.LookupEnv, "KEYWORD_PROFILE_DEBOUNCE_SECONDS", profiler.DefaultDebounce)
+	if err != nil {
+		return profiler.Config{}, err
+	}
+	limit, err := envIntLookup(os.LookupEnv, "KEYWORD_PROFILE_GUILD_HOURLY_LIMIT", profiler.DefaultGuildHourlyLimit)
+	if err != nil {
+		return profiler.Config{}, err
+	}
+	return profiler.Config{
+		DailyBudget:      budget,
+		Debounce:         debounce,
+		GuildHourlyLimit: limit,
+	}, nil
+}
+
+// envIntLookup reads a positive integer environment variable, returning
+// fallback when the variable is empty or unset.
+func envIntLookup(lookup func(string) (string, bool), key string, fallback int) (int, error) {
+	raw, ok := lookup(key)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return fallback, nil
+	}
+	value, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil {
+		return 0, fmt.Errorf("%s must be an integer: %w", key, err)
+	}
+	if value <= 0 {
+		return 0, fmt.Errorf("%s must be greater than zero", key)
+	}
+	return value, nil
+}
+
+// envSecondsLookup reads a positive whole number of seconds from an
+// environment variable as a duration, returning fallback when the variable is
+// empty or unset.
+func envSecondsLookup(lookup func(string) (string, bool), key string, fallback time.Duration) (time.Duration, error) {
+	raw, ok := lookup(key)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return fallback, nil
+	}
+	seconds, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil {
+		return 0, fmt.Errorf("%s must be an integer number of seconds: %w", key, err)
+	}
+	if seconds <= 0 {
+		return 0, fmt.Errorf("%s must be greater than zero", key)
+	}
+	return time.Duration(seconds) * time.Second, nil
 }
 
 func intervalDuration(minutes float64) time.Duration {
