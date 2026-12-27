@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/config"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/cv"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/data"
+	"github.com/NikoMalek/job-sniper-discord-bot/internal/eval"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/llm"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/matching"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/monitor"
@@ -69,6 +71,32 @@ func run(ctx context.Context) (err error) {
 	cvChain := llm.NewLLMChainProvider(chains, chains.CVAliases, database, llm.ChainOptions{
 		UsageKind: "cv_extract",
 	})
+
+	// Motor de evaluación (Parte 5): una llamada por oferta compartida entre
+	// servidores, caché de puntajes y validación estricta. La entrega de
+	// alertas va detrás de un Notifier; por ahora es no-op (Parte 8 lo
+	// implementa).
+	promptVersion := strings.TrimSpace(os.Getenv("PROMPT_VERSION"))
+	evalChain := llm.NewLLMChainProvider(chains, chains.EvalAliases, database, llm.ChainOptions{
+		UsageKind: "eval",
+	})
+	evalPrice := func(tokensIn, tokensCachedIn, tokensOut int) float64 {
+		if len(chains.EvalAliases) == 0 {
+			return 0
+		}
+		return chains.Settings[chains.EvalAliases[0]].CostUSD(tokensIn, tokensCachedIn, tokensOut)
+	}
+	evaluator, err := eval.NewMotor(eval.Options{
+		Store:         database,
+		LLM:           evalChain,
+		Notifier:      eval.NoopNotifier(),
+		PromptVersion: promptVersion,
+		PriceFunc:     evalPrice,
+		Logger:        slog.Default(),
+	})
+	if err != nil {
+		return fmt.Errorf("construir motor de evaluación: %w", err)
+	}
 	httpClient := &http.Client{Timeout: 20 * time.Second}
 	cvService := cv.NewService(database, cvChain, httpClient, nil, "")
 
@@ -101,15 +129,16 @@ func run(ctx context.Context) (err error) {
 		Tracking: database,
 	})
 	mon, err := monitor.New(ctx, monitor.Options{
-		Store:    database,
-		Portals:  monitor.NewRegistryPortals(registry),
-		Channels: bot.NewDiscordChannelResolver(session),
-		Sender:   jobSender,
-		Roles:    roleResolver,
-		Matcher:  matcher,
-		Interval: intervalDuration(settings.CheckIntervalMinutes),
-		Ready:    client.Ready(),
-		Logger:   slog.Default(),
+		Store:     database,
+		Portals:   monitor.NewRegistryPortals(registry),
+		Channels:  bot.NewDiscordChannelResolver(session),
+		Sender:    jobSender,
+		Roles:     roleResolver,
+		Matcher:   matcher,
+		Evaluator: evaluator,
+		Interval:  intervalDuration(settings.CheckIntervalMinutes),
+		Ready:     client.Ready(),
+		Logger:    slog.Default(),
 	})
 	if err != nil {
 		return fmt.Errorf("create monitor: %w", err)

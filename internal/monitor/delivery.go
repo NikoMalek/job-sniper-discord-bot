@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/dedupe"
+	"github.com/NikoMalek/job-sniper-discord-bot/internal/eval"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/job"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/keywords"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/matching"
@@ -236,6 +237,28 @@ func (m *Monitor) deliver(
 			allowed = filtered
 			if len(allowed) == 0 {
 				continue
+			}
+		}
+
+		// Evaluación de IA (Parte 5): una oferta compartida entre servidores
+		// genera una sola llamada al modelo por lote de hasta 30 CVs. Los
+		// errores de evaluación no bloquean la entrega actual.
+		if m.evaluator != nil {
+			evalOffers := make([]eval.Offer, 0, len(allowed))
+			for _, record := range allowed {
+				evalOffers = append(evalOffers, eval.Offer{
+					ID:          record.ID,
+					Portal:      record.Source,
+					Title:       record.Title,
+					Description: record.Description,
+					Company:     record.Company,
+					URL:         record.URL,
+					GuildIDs:    []int64{config.GuildID},
+				})
+			}
+			if _, err := m.evaluator.EvaluateOffers(ctx, evalOffers); err != nil {
+				m.log.Warn(fmt.Sprintf(
+					"Guild %d: evaluación de IA falló: %v", config.GuildID, err))
 			}
 		}
 

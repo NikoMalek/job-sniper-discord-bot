@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/NikoMalek/job-sniper-discord-bot/internal/eval"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/job"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/locations"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/matching"
@@ -46,6 +47,14 @@ type Store interface {
 }
 
 var _ Store = (*store.Store)(nil)
+
+// Evaluator evalúa ofertas nuevas con IA (Parte 5). La entrega de alertas
+// queda detrás del Notifier del motor hasta la Parte 8. Cada Offer trae sus
+// propios GuildIDs, por lo que el motor puede agrupar ofertas entre
+// servidores en una sola llamada cuando el llamador así lo hace.
+type Evaluator interface {
+	EvaluateOffers(ctx context.Context, offers []eval.Offer) ([]eval.OfferOutcome, error)
+}
 
 // Portal is the part of a scraper needed by a monitoring cycle.
 type Portal interface {
@@ -93,12 +102,15 @@ type Sleeper interface {
 
 // Options holds the monitor dependencies and timing configuration.
 type Options struct {
-	Store      Store
-	Portals    PortalLookup
-	Channels   ChannelResolver
-	Sender     JobSender
-	Roles      RoleResolver
-	Matcher    *matching.Matcher
+	Store    Store
+	Portals  PortalLookup
+	Channels ChannelResolver
+	Sender   JobSender
+	Roles    RoleResolver
+	Matcher  *matching.Matcher
+	// Evaluator evalúa las ofertas nuevas con IA (Parte 5). Opcional: nil
+	// desactiva la evaluación en este monitor.
+	Evaluator  Evaluator
 	Interval   time.Duration
 	Coalesce   time.Duration
 	SendPause  time.Duration
@@ -157,6 +169,7 @@ type Monitor struct {
 	sender    JobSender
 	roles     RoleResolver
 	matcher   *matching.Matcher
+	evaluator Evaluator
 	interval  time.Duration
 	coalesce  time.Duration
 	sendPause time.Duration
@@ -251,6 +264,7 @@ func New(ctx context.Context, options Options) (*Monitor, error) {
 		log:            logger,
 		portalSem:      newSemaphore(maxPortals),
 		flushSem:       newSemaphore(maxFlushes),
+		evaluator:      options.Evaluator,
 		portalTasks:    make(map[portalKey]*taskState),
 		flushTasks:     make(map[int64]*taskState),
 		pending:        make(map[int64][]job.Job),
