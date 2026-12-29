@@ -155,8 +155,8 @@ func TestHandlerForwardsRequestsAndReusesSharedClient(t *testing.T) {
 	redirReq.Header.Set("X-Proxy-Token", "top-secret")
 	redirRec := httptest.NewRecorder()
 	Handler(redirRec, redirReq)
-	if redirRec.Code != http.StatusBadGateway {
-		t.Fatalf("disallowed redirect status = %d, want 502", redirRec.Code)
+	if redirRec.Code != http.StatusBadGateway || !strings.Contains(redirRec.Body.String(), "redirect host not allowed") {
+		t.Fatalf("disallowed redirect status = %d body = %q, want 502 with 'redirect host not allowed'", redirRec.Code, redirRec.Body.String())
 	}
 
 	// POST forwarding preserves body and allowlisted headers.
