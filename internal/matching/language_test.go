@@ -125,9 +125,9 @@ func TestMatchesLanguageFallsBackToCollapsedShortBullets(t *testing.T) {
 	j := makeJob("Oferta", "Remote work.\nFull time role.\nGreat salary.\nApply today!")
 
 	if matcher.MatchesLanguage(j, []string{"spanish"}) {
-		t.Fatal("MatchesLanguage() = true, want false when collapsed short bullets are English")
+		t.Fatal("MatchesLanguage() = true, want false when short bullets chunk is English")
 	}
-	want := []string{"Remote work. Full time role. Great salary. Apply today!"}
+	want := []string{"Remote work. Full time role. Great salary."}
 	if !reflect.DeepEqual(detector.calls, want) {
 		t.Fatalf("detector calls = %v, want %v", detector.calls, want)
 	}
@@ -135,14 +135,11 @@ func TestMatchesLanguageFallsBackToCollapsedShortBullets(t *testing.T) {
 
 func TestMatchesLanguageCollapsedFallbackAfterSingleAmbiguousFragmentWithShortBullets(t *testing.T) {
 	stackLine := "React, Node.js, PostgreSQL, Docker, Kubernetes, AWS."
-	shortCombined := "Remote work. Full time role. Great salary. Apply today!"
+	shortChunk := "Remote work. Full time role. Great salary."
 	description := "Remote work.\nFull time role.\nGreat salary.\nApply today!\n" + stackLine
 
 	detector := &fakeDetector{detect: func(text string) (lingua.Language, bool) {
-		if text == stackLine {
-			return lingua.Unknown, false
-		}
-		if text == shortCombined {
+		if text == shortChunk {
 			return lingua.English, true
 		}
 		return lingua.Unknown, false
@@ -150,9 +147,9 @@ func TestMatchesLanguageCollapsedFallbackAfterSingleAmbiguousFragmentWithShortBu
 	matcher := newTestMatcherWithDetector(t, detector)
 
 	if matcher.MatchesLanguage(makeJob("Data Analyst", description), []string{"spanish"}) {
-		t.Fatal("MatchesLanguage() = true, want false when combined short bullets are English")
+		t.Fatal("MatchesLanguage() = true, want false when short bullets chunk is English")
 	}
-	want := []string{stackLine, shortCombined}
+	want := []string{shortChunk, stackLine}
 	if !reflect.DeepEqual(detector.calls, want) {
 		t.Fatalf("detector calls = %v, want %v", detector.calls, want)
 	}
@@ -471,6 +468,20 @@ func TestLanguageFilterRealDetectorScenarios(t *testing.T) {
 			name:      "spanish short bullets with one english paragraph accepted for spanish",
 			title:     "Ingeniero de Software Remoto en Santiago",
 			desc:      "Trabajo remoto.\nJornada completa.\nBuen sueldo.\nPostula hoy.\nContrato indefinido.\nEquipo en Chile.\nYou will build reliable cloud platforms for our international customers.",
+			languages: []string{"spanish"},
+			want:      true,
+		},
+		{
+			name:      "english paragraph with bulleted tech list and tiny spanish footer rejected for spanish",
+			title:     "Backend Engineer (PHP) - Remote Work",
+			desc:      "You will build reliable cloud platforms for our international customers.\n- React\n- Node.js\n- PostgreSQL\n- Docker\n- Kubernetes\n- AWS\n- Terraform\n- CI/CD\nTrabajo remoto.\nPostula hoy.",
+			languages: []string{"spanish"},
+			want:      false,
+		},
+		{
+			name:      "bilingual posting with mixed english and spanish short bullets accepted for spanish",
+			title:     "Software Engineer / Ingeniero de Software",
+			desc:      "Remote work.\nFull time role.\nGreat salary.\nApply today!\nTrabajo remoto.\nJornada completa.\nBuen sueldo.\nPostula hoy.",
 			languages: []string{"spanish"},
 			want:      true,
 		},

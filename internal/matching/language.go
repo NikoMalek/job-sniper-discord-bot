@@ -96,38 +96,53 @@ func (f *languageFilter) Matches(j job.Job, languages []string) bool {
 	allowedRunes := 0
 	detectedRunes := 0
 	lastEvaluated := ""
-	var shortFragments []string
-	for _, fragment := range splitFragments(description) {
-		clean := collapseSpaces(fragment)
-		length := utf8.RuneCountInString(clean)
-		if length < minLanguageFragmentRunes {
-			if clean != "" {
-				shortFragments = append(shortFragments, clean)
-			}
-			continue
-		}
-		lastEvaluated = clean
-		detected, ok := f.detector.DetectLanguageOf(clean)
+	var shortRun []string
+	shortRunRunes := 0
+
+	evaluateFragment := func(text string, length int) {
+		lastEvaluated = text
+		detected, ok := f.detector.DetectLanguageOf(text)
 		if !ok {
-			continue
+			return
 		}
 		detectedRunes += length
 		if _, ok := allowed[detected]; ok {
 			allowedRunes += length
 		}
 	}
-	if len(shortFragments) > 0 {
-		combinedShort := strings.Join(shortFragments, " ")
-		if length := utf8.RuneCountInString(combinedShort); length >= minLanguageFragmentRunes {
-			lastEvaluated = combinedShort
-			if detected, ok := f.detector.DetectLanguageOf(combinedShort); ok {
-				detectedRunes += length
-				if _, ok := allowed[detected]; ok {
-					allowedRunes += length
+
+	flushShortRun := func() {
+		if len(shortRun) == 0 {
+			return
+		}
+		if shortRunRunes >= minLanguageFragmentRunes {
+			combined := strings.Join(shortRun, " ")
+			evaluateFragment(combined, utf8.RuneCountInString(combined))
+		}
+		shortRun = shortRun[:0]
+		shortRunRunes = 0
+	}
+
+	for _, fragment := range splitFragments(description) {
+		clean := collapseSpaces(fragment)
+		length := utf8.RuneCountInString(clean)
+		if length < minLanguageFragmentRunes {
+			if hasMultipleWords(clean) {
+				if len(shortRun) > 0 {
+					shortRunRunes++
+				}
+				shortRun = append(shortRun, clean)
+				shortRunRunes += length
+				if shortRunRunes >= minLanguageFragmentRunes {
+					flushShortRun()
 				}
 			}
+			continue
 		}
+		flushShortRun()
+		evaluateFragment(clean, length)
 	}
+	flushShortRun()
 	if detectedRunes > 0 {
 		return float64(allowedRunes)/float64(detectedRunes) >= minAllowedDescriptionCharShare
 	}
@@ -155,6 +170,31 @@ func (f *languageFilter) Matches(j job.Job, languages []string) bool {
 
 func collapseSpaces(value string) string {
 	return strings.Join(strings.Fields(value), " ")
+}
+
+// hasMultipleWords reports whether value contains at least two tokens with
+// letters, filtering out single-item bullets (e.g. "- React", "1. Docker") so
+// tech lists do not inflate short prose chunks.
+func hasMultipleWords(value string) bool {
+	words := 0
+	for _, token := range strings.Fields(value) {
+		if hasLetterRune(token) {
+			words++
+			if words >= 2 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasLetterRune(token string) bool {
+	for _, r := range token {
+		if unicode.IsLetter(r) {
+			return true
+		}
+	}
+	return false
 }
 
 func isSentencePunctuation(r rune) bool {
