@@ -2,6 +2,7 @@ package matching
 
 import (
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -15,6 +16,20 @@ type Detector interface {
 	DetectLanguageOf(text string) (lingua.Language, bool)
 }
 
+// lockedDetector serializes calls to lingua-go's shared detector because
+// shopspring/decimal v1.3.1 (used internally by lingua-go for long texts)
+// mutates a package-level factorials slice without synchronization.
+type lockedDetector struct {
+	mu       sync.Mutex
+	detector lingua.LanguageDetector
+}
+
+func (d *lockedDetector) DetectLanguageOf(text string) (lingua.Language, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.detector.DetectLanguageOf(text)
+}
+
 var languageMap = map[string]lingua.Language{
 	"spanish":    lingua.Spanish,
 	"english":    lingua.English,
@@ -23,15 +38,27 @@ var languageMap = map[string]lingua.Language{
 	"german":     lingua.German,
 }
 
-var defaultDetector = lingua.NewLanguageDetectorBuilder().
-	FromLanguages(
-		lingua.Spanish,
-		lingua.English,
-		lingua.Portuguese,
-		lingua.French,
-		lingua.German,
-	).
-	Build()
+const (
+	minLanguageTitleRunes          = 20
+	maxLanguageTitleRunes          = 500
+	minLanguageFragmentRunes       = 30
+	minLanguageRelativeDistance    = 0.25
+	minAllowedDescriptionCharShare = 0.35
+	maxLanguageDescriptionRunes    = 10000
+)
+
+var defaultDetector Detector = &lockedDetector{
+	detector: lingua.NewLanguageDetectorBuilder().
+		FromLanguages(
+			lingua.Spanish,
+			lingua.English,
+			lingua.Portuguese,
+			lingua.French,
+			lingua.German,
+		).
+		WithMinimumRelativeDistance(minLanguageRelativeDistance).
+		Build(),
+}
 
 type languageFilter struct {
 	detector Detector
@@ -44,7 +71,9 @@ func newLanguageFilter(detector Detector) *languageFilter {
 	return &languageFilter{detector: detector}
 }
 
-// MatchesLanguage applies the title-first, fragment-second language rules.
+// MatchesLanguage evaluates whether the job matches at least one allowed
+// language, preferring the description over the title so noisy or English tech
+// titles do not override the actual posting language.
 func (m *Matcher) MatchesLanguage(j job.Job, languages []string) bool {
 	return m.language.Matches(j, languages)
 }
@@ -63,31 +92,53 @@ func (f *languageFilter) Matches(j job.Job, languages []string) bool {
 		return true
 	}
 
-	title := strings.TrimSpace(j.Title)
-	if utf8.RuneCountInString(title) >= 20 {
-		if detected, ok := f.detector.DetectLanguageOf(title); ok {
-			if _, ok := allowed[detected]; ok {
-				return true
-			}
-		}
-	}
-
-	detectedFragments := 0
-	for _, fragment := range splitFragments(j.Description) {
-		clean := strings.Join(strings.Fields(fragment), " ")
-		if utf8.RuneCountInString(clean) < 30 {
+	description := truncateMatchRunes(j.Description, maxLanguageDescriptionRunes)
+	allowedRunes := 0
+	detectedRunes := 0
+	lastEvaluated := ""
+	for _, fragment := range splitFragments(description) {
+		clean := collapseSpaces(fragment)
+		length := utf8.RuneCountInString(clean)
+		if length < minLanguageFragmentRunes {
 			continue
 		}
+		lastEvaluated = clean
 		detected, ok := f.detector.DetectLanguageOf(clean)
 		if !ok {
 			continue
 		}
-		detectedFragments++
+		detectedRunes += length
 		if _, ok := allowed[detected]; ok {
-			return true
+			allowedRunes += length
 		}
 	}
-	return detectedFragments == 0
+	if detectedRunes > 0 {
+		return float64(allowedRunes)/float64(detectedRunes) >= minAllowedDescriptionCharShare
+	}
+
+	// When individual fragments were too short or ambiguous on their own,
+	// classify the collapsed description as a whole unless that exact text was
+	// already evaluated as a single fragment above.
+	collapsed := collapseSpaces(description)
+	if collapsed != lastEvaluated && utf8.RuneCountInString(collapsed) >= minLanguageFragmentRunes {
+		if detected, ok := f.detector.DetectLanguageOf(collapsed); ok {
+			_, isAllowed := allowed[detected]
+			return isAllowed
+		}
+	}
+
+	title := collapseSpaces(truncateMatchRunes(j.Title, maxLanguageTitleRunes))
+	if utf8.RuneCountInString(title) >= minLanguageTitleRunes {
+		if detected, ok := f.detector.DetectLanguageOf(title); ok {
+			_, isAllowed := allowed[detected]
+			return isAllowed
+		}
+	}
+	return true
+}
+
+func collapseSpaces(value string) string {
+	return strings.Join(strings.Fields(value), " ")
 }
 
 func isSentencePunctuation(r rune) bool {
