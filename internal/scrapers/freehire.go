@@ -659,8 +659,23 @@ func parseFreehireTimestamp(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+func freehireCleanTitle(raw string) string {
+	title := strings.Join(strings.Fields(html.UnescapeString(raw)), " ")
+	if title == "" {
+		return ""
+	}
+	trimmed := strings.TrimLeft(title, "#")
+	if trimmed == "" {
+		return ""
+	}
+	if len(trimmed) < len(title) && strings.HasPrefix(trimmed, " ") {
+		title = strings.TrimSpace(trimmed)
+	}
+	return title
+}
+
 func freehireRecordFromItem(item freehireAPIItem, postedAt time.Time) (freehireJob, bool) {
-	title := strings.Join(strings.Fields(html.UnescapeString(item.Title)), " ")
+	title := freehireCleanTitle(item.Title)
 	if title == "" {
 		return freehireJob{}, false
 	}

@@ -42,6 +42,8 @@ const (
 var (
 	// ErrNoResponse means all configured transports failed to produce a response.
 	ErrNoResponse = errors.New("http request produced no response")
+	// ErrRateLimited means retries were exhausted after HTTP 429 responses.
+	ErrRateLimited = errors.New("http request rate limited")
 	// ErrCircuitOpen means the client is skipping requests for this run.
 	ErrCircuitOpen = errors.New("transport circuit is open")
 	// ErrMissingFixture means the replay fetcher has no recorded request.
@@ -628,6 +630,12 @@ func (c *Client) requestAttempt(
 		if response.StatusCode == 429 || response.StatusCode >= 500 {
 			status := response.StatusCode
 			if attempt >= attempts {
+				if status == http.StatusTooManyRequests {
+					return nil, fmt.Errorf(
+						"%w: %w: status %d after %d attempts",
+						ErrNoResponse, ErrRateLimited, status, attempt+1,
+					)
+				}
 				return nil, fmt.Errorf(
 					"%w: status %d after %d attempts", ErrNoResponse, status, attempt+1,
 				)
