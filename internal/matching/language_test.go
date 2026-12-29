@@ -135,14 +135,14 @@ func TestMatchesLanguageFallsBackToCollapsedShortBullets(t *testing.T) {
 
 func TestMatchesLanguageCollapsedFallbackAfterSingleAmbiguousFragmentWithShortBullets(t *testing.T) {
 	stackLine := "React, Node.js, PostgreSQL, Docker, Kubernetes, AWS."
+	shortCombined := "Remote work. Full time role. Great salary. Apply today!"
 	description := "Remote work.\nFull time role.\nGreat salary.\nApply today!\n" + stackLine
-	collapsed := "Remote work. Full time role. Great salary. Apply today! " + stackLine
 
 	detector := &fakeDetector{detect: func(text string) (lingua.Language, bool) {
 		if text == stackLine {
 			return lingua.Unknown, false
 		}
-		if text == collapsed {
+		if text == shortCombined {
 			return lingua.English, true
 		}
 		return lingua.Unknown, false
@@ -150,9 +150,9 @@ func TestMatchesLanguageCollapsedFallbackAfterSingleAmbiguousFragmentWithShortBu
 	matcher := newTestMatcherWithDetector(t, detector)
 
 	if matcher.MatchesLanguage(makeJob("Data Analyst", description), []string{"spanish"}) {
-		t.Fatal("MatchesLanguage() = true, want false when collapsed description with short bullets is English")
+		t.Fatal("MatchesLanguage() = true, want false when combined short bullets are English")
 	}
-	want := []string{stackLine, collapsed}
+	want := []string{stackLine, shortCombined}
 	if !reflect.DeepEqual(detector.calls, want) {
 		t.Fatalf("detector calls = %v, want %v", detector.calls, want)
 	}
@@ -179,13 +179,15 @@ func TestMatchesLanguageShareThresholdBoundaryAndMultipleLanguages(t *testing.T)
 	atBoundary := strings.Repeat("b", 35)
 	disallowed66 := strings.Repeat("c", 66)
 	disallowed65 := strings.Repeat("d", 65)
-	french35 := strings.Repeat("f", 35)
+	spanish30 := strings.Repeat("s", 30)
+	french30 := strings.Repeat("f", 30)
+	english110 := strings.Repeat("e", 110)
 
 	detector := &fakeDetector{detect: func(text string) (lingua.Language, bool) {
 		switch text {
-		case below, atBoundary:
+		case below, atBoundary, spanish30:
 			return lingua.Spanish, true
-		case french35:
+		case french30:
 			return lingua.French, true
 		default:
 			return lingua.English, true
@@ -199,9 +201,14 @@ func TestMatchesLanguageShareThresholdBoundaryAndMultipleLanguages(t *testing.T)
 	if !matcher.MatchesLanguage(makeJob("Oferta", disallowed65+"\n"+atBoundary), []string{"spanish"}) {
 		t.Fatal("35% allowed share = false, want true")
 	}
-	// Combined share across two allowed languages: 18 + 18 = 36% >= 35% (tested via 35% French + 65% English).
-	if !matcher.MatchesLanguage(makeJob("Oferta", disallowed65+"\n"+french35), []string{"spanish", "french"}) {
-		t.Fatal("35% French share with [spanish, french] = false, want true")
+	// Neither Spanish (30/170 = 17.6%) nor French (30/170 = 17.6%) reaches 35%
+	// alone, so both allowed languages must accumulate (60/170 = 35.3% >= 35%).
+	multiDesc := english110 + "\n" + spanish30 + "\n" + french30
+	if matcher.MatchesLanguage(makeJob("Oferta", multiDesc), []string{"spanish"}) {
+		t.Fatal("17.6% Spanish share alone = true, want false")
+	}
+	if !matcher.MatchesLanguage(makeJob("Oferta", multiDesc), []string{"spanish", "french"}) {
+		t.Fatal("35.3% combined [spanish, french] share = false, want true")
 	}
 }
 
@@ -459,6 +466,13 @@ func TestLanguageFilterRealDetectorScenarios(t *testing.T) {
 			desc:      "Remote work.\nFull time role.\nGreat salary.\nApply today!",
 			languages: []string{"spanish"},
 			want:      false,
+		},
+		{
+			name:      "spanish short bullets with one english paragraph accepted for spanish",
+			title:     "Ingeniero de Software Remoto en Santiago",
+			desc:      "Trabajo remoto.\nJornada completa.\nBuen sueldo.\nPostula hoy.\nContrato indefinido.\nEquipo en Chile.\nYou will build reliable cloud platforms for our international customers.",
+			languages: []string{"spanish"},
+			want:      true,
 		},
 		{
 			name:      "english title without description rejected for spanish",

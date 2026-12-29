@@ -96,10 +96,14 @@ func (f *languageFilter) Matches(j job.Job, languages []string) bool {
 	allowedRunes := 0
 	detectedRunes := 0
 	lastEvaluated := ""
+	var shortFragments []string
 	for _, fragment := range splitFragments(description) {
 		clean := collapseSpaces(fragment)
 		length := utf8.RuneCountInString(clean)
 		if length < minLanguageFragmentRunes {
+			if clean != "" {
+				shortFragments = append(shortFragments, clean)
+			}
 			continue
 		}
 		lastEvaluated = clean
@@ -110,6 +114,18 @@ func (f *languageFilter) Matches(j job.Job, languages []string) bool {
 		detectedRunes += length
 		if _, ok := allowed[detected]; ok {
 			allowedRunes += length
+		}
+	}
+	if len(shortFragments) > 0 {
+		combinedShort := strings.Join(shortFragments, " ")
+		if length := utf8.RuneCountInString(combinedShort); length >= minLanguageFragmentRunes {
+			lastEvaluated = combinedShort
+			if detected, ok := f.detector.DetectLanguageOf(combinedShort); ok {
+				detectedRunes += length
+				if _, ok := allowed[detected]; ok {
+					allowedRunes += length
+				}
+			}
 		}
 	}
 	if detectedRunes > 0 {
