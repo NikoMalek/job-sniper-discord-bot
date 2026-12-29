@@ -45,7 +45,6 @@ const (
 	linkedInSearchMaxDelay    = 2 * time.Second
 	linkedInDescriptionTTL    = 30 * time.Minute
 	linkedInDescriptionLimit  = 500
-	linkedInDeferredKeyLimit  = 200
 	linkedInUnknownText       = "No especificada"
 )
 
@@ -84,22 +83,20 @@ type linkedInCacheKey struct {
 }
 
 type linkedInSearchResult struct {
-	Order        []string
-	Cards        map[string]job.Job
-	Pages        int
-	Found        int
-	Complete     bool
-	StoppedEarly bool
+	Order    []string
+	Cards    map[string]job.Job
+	Pages    int
+	Found    int
+	Complete bool
 }
 
 func (r linkedInSearchResult) clone() linkedInSearchResult {
 	clone := linkedInSearchResult{
-		Order:        append([]string(nil), r.Order...),
-		Cards:        make(map[string]job.Job, len(r.Cards)),
-		Pages:        r.Pages,
-		Found:        r.Found,
-		Complete:     r.Complete,
-		StoppedEarly: r.StoppedEarly,
+		Order:    append([]string(nil), r.Order...),
+		Cards:    make(map[string]job.Job, len(r.Cards)),
+		Pages:    r.Pages,
+		Found:    r.Found,
+		Complete: r.Complete,
 	}
 	for id, record := range r.Cards {
 		clone.Cards[id] = record
@@ -133,7 +130,6 @@ type LinkedInScraper struct {
 	mu               sync.Mutex
 	searchCache      map[linkedInCacheKey]linkedInSearchResult
 	searchCalls      map[linkedInCacheKey]*linkedInSearchCall
-	deferredKeys     map[linkedInCacheKey]struct{}
 	searchCacheHit   bool
 	description      map[string]linkedInDescriptionEntry
 	descriptionOrder []string
@@ -175,7 +171,6 @@ func NewLinkedInScraper(options LinkedInOptions) *LinkedInScraper {
 		random:           random,
 		searchCache:      make(map[linkedInCacheKey]linkedInSearchResult),
 		searchCalls:      make(map[linkedInCacheKey]*linkedInSearchCall),
-		deferredKeys:     make(map[linkedInCacheKey]struct{}),
 		description:      make(map[string]linkedInDescriptionEntry),
 		descriptionOrder: make([]string, 0),
 	}
@@ -290,19 +285,15 @@ func (s *LinkedInScraper) FetchJobs(
 		MaxAgeHours: maxAgeHours,
 	}
 
+	slog.Info("LinkedIn transport: proxy fallback (www.linkedin.com, cl.linkedin.com)")
+	result, err := s.cachedSearch(ctx, params, key, headers)
+	if err != nil {
+		return nil, err
+	}
+
 	known := knownJobIDs
 	if known == nil {
 		known = map[string]struct{}{}
-	}
-	earlyStopKnown := known
-	if s.hasDeferredKey(key) {
-		earlyStopKnown = nil
-	}
-
-	slog.Info("LinkedIn transport: proxy fallback (www.linkedin.com, cl.linkedin.com)")
-	result, err := s.cachedSearch(ctx, params, key, headers, earlyStopKnown)
-	if err != nil {
-		return nil, err
 	}
 
 	knownCount, cachedCount, fetchedCount := 0, 0, 0
@@ -402,8 +393,6 @@ func (s *LinkedInScraper) FetchJobs(
 		}
 	}
 
-	s.setDeferredKey(key, deferredCount > 0)
-
 	searchName := s.lastSearchSource()
 	slog.Info(fmt.Sprintf(
 		"LinkedIn cycle: search=%s pages=%d found=%d unique=%d known=%d cached=%d fetched=%d without_description=%d deferred=%d",
@@ -411,28 +400,6 @@ func (s *LinkedInScraper) FetchJobs(
 		cachedCount, fetchedCount, withoutDescription, deferredCount,
 	))
 	return enriched, nil
-}
-
-func (s *LinkedInScraper) hasDeferredKey(key linkedInCacheKey) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, exists := s.deferredKeys[key]
-	return exists
-}
-
-func (s *LinkedInScraper) setDeferredKey(key linkedInCacheKey, hasDeferred bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !hasDeferred {
-		delete(s.deferredKeys, key)
-		return
-	}
-	if len(s.deferredKeys) >= linkedInDeferredKeyLimit {
-		if _, exists := s.deferredKeys[key]; !exists {
-			s.deferredKeys = make(map[linkedInCacheKey]struct{}, 1)
-		}
-	}
-	s.deferredKeys[key] = struct{}{}
 }
 
 // lastSearchSource is supplied by cachedSearch through a tiny piece of state
@@ -503,73 +470,51 @@ func linkedInDelay(minimum, maximum time.Duration, value float64) time.Duration 
 	return minimum + time.Duration(value*float64(maximum-minimum))
 }
 
-func linkedInAllKnown(order []string, known map[string]struct{}) bool {
-	if len(order) == 0 || len(known) == 0 {
-		return false
-	}
-	for _, id := range order {
-		if _, ok := known[id]; !ok {
-			return false
-		}
-	}
-	return true
-}
-
 func (s *LinkedInScraper) cachedSearch(
 	ctx context.Context,
 	params map[string]string,
 	key linkedInCacheKey,
 	headers map[string]string,
-	known map[string]struct{},
 ) (linkedInSearchResult, error) {
-	for {
-		s.mu.Lock()
-		if cached, ok := s.searchCache[key]; ok {
-			s.searchCacheHit = true
-			s.mu.Unlock()
-			return cached.clone(), nil
-		}
-		if call, ok := s.searchCalls[key]; ok {
-			s.mu.Unlock()
-			select {
-			case <-ctx.Done():
-				return linkedInSearchResult{}, fmt.Errorf("wait for LinkedIn search: %w", ctx.Err())
-			case <-call.done:
-				if call.err != nil || call.result.Complete || !call.result.StoppedEarly || linkedInAllKnown(call.result.Order, known) {
-					s.mu.Lock()
-					s.searchCacheHit = call.err == nil
-					s.mu.Unlock()
-					return call.result.clone(), call.err
-				}
-				continue
-			}
-		}
-		s.searchCacheHit = false
-		call := &linkedInSearchCall{done: make(chan struct{})}
-		s.searchCalls[key] = call
+	s.mu.Lock()
+	if cached, ok := s.searchCache[key]; ok {
+		s.searchCacheHit = true
 		s.mu.Unlock()
-
-		result, err := s.searchJobs(ctx, params, headers, known)
-		if err == nil && result.Complete {
-			s.mu.Lock()
-			s.searchCache[key] = result.clone()
-			s.mu.Unlock()
-		}
-		call.result = result.clone()
-		call.err = err
-		s.mu.Lock()
-		delete(s.searchCalls, key)
-		s.mu.Unlock()
-		close(call.done)
-		return result, err
+		return cached.clone(), nil
 	}
+	if call, ok := s.searchCalls[key]; ok {
+		s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return linkedInSearchResult{}, fmt.Errorf("wait for LinkedIn search: %w", ctx.Err())
+		case <-call.done:
+			return call.result.clone(), call.err
+		}
+	}
+	s.searchCacheHit = false
+	call := &linkedInSearchCall{done: make(chan struct{})}
+	s.searchCalls[key] = call
+	s.mu.Unlock()
+
+	result, err := s.searchJobs(ctx, params, headers)
+	if err == nil && result.Complete {
+		s.mu.Lock()
+		s.searchCache[key] = result.clone()
+		s.mu.Unlock()
+	}
+	call.result = result.clone()
+	call.err = err
+	s.mu.Lock()
+	delete(s.searchCalls, key)
+	s.mu.Unlock()
+	close(call.done)
+	return result, err
 }
 
 func (s *LinkedInScraper) searchJobs(
 	ctx context.Context,
 	params map[string]string,
 	headers map[string]string,
-	known map[string]struct{},
 ) (linkedInSearchResult, error) {
 	result := linkedInSearchResult{Cards: make(map[string]job.Job), Complete: true}
 	pageParams := make(map[string]string, len(params)+1)
@@ -626,11 +571,7 @@ func (s *LinkedInScraper) searchJobs(
 			break
 		}
 		newJobs := 0
-		unknownInPage := 0
 		for _, record := range pageJobs {
-			if _, isKnown := known[record.ID]; !isKnown {
-				unknownInPage++
-			}
 			if _, exists := result.Cards[record.ID]; exists {
 				continue
 			}
@@ -639,18 +580,6 @@ func (s *LinkedInScraper) searchJobs(
 			newJobs++
 		}
 		if newJobs == 0 {
-			break
-		}
-		// LinkedIn results are sorted newest-first (sortBy=DD); if an entire
-		// page consists of jobs already known for this guild, stop paginating
-		// early and avoid caching the truncated page list for other guilds.
-		if len(known) > 0 && unknownInPage == 0 {
-			slog.Debug(
-				"LinkedIn search stopping early; page only returned known jobs",
-				"page", page+1, "page_jobs", len(pageJobs),
-			)
-			result.Complete = false
-			result.StoppedEarly = true
 			break
 		}
 		if page+1 < linkedInMaxSearchPages {

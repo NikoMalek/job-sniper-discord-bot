@@ -650,8 +650,8 @@ func TestComputrabajoDefersBlockedChallengeDetailWithoutCaching(t *testing.T) {
 	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
 	fetcher := &computrabajoStubFetcher{
 		searchHTML: `<html><body>
-			<article class="box_offer" data-id="CAPTCHA1">
-				<h2><a class="js-o-link" href="/ofertas-de-trabajo/oferta-de-trabajo-de-dev-en-santiago-CAPTCHA1">Desarrollador Go</a></h2>
+			<article class="box_offer" data-id="DETAILBLK1">
+				<h2><a class="js-o-link" href="/ofertas-de-trabajo/oferta-de-trabajo-de-dev-en-santiago-DETAILBLK1">Desarrollador Go</a></h2>
 				<p class="dFlex"><a>Empresa Test</a></p>
 				<p class="fs16 fc_base mt5">Santiago</p>
 				<p class="fs13 fc_aux mt15">Hace 1 hora</p>
@@ -671,10 +671,59 @@ func TestComputrabajoDefersBlockedChallengeDetailWithoutCaching(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FetchJobs() unexpected error: %v", err)
 	}
+	if len(fetcher.calls) != 2 || fetcher.calls[1].Label != "job DETAILBLK1" {
+		t.Fatalf("calls = %+v, want 1 search + 1 detail fetch for DETAILBLK1", fetcher.calls)
+	}
 	if len(got) != 0 {
 		t.Fatalf("blocked detail returned %+v, want 0 jobs", got)
 	}
-	if _, cached := scraper.cachedDetail("CAPTCHA1"); cached {
+	if _, cached := scraper.cachedDetail("DETAILBLK1"); cached {
 		t.Fatal("blocked challenge page must not be stored in detail cache")
+	}
+	contextKey := computrabajoContext{TermsKey: "golang", Subdomain: "cl", Slug: ""}
+	order, _ := scraper.deferredSnapshot(contextKey, now, now.Add(-24*time.Hour), nil)
+	if len(order) != 1 || order[0] != "DETAILBLK1" {
+		t.Fatalf("deferred = %v, want [DETAILBLK1]", order)
+	}
+}
+
+func TestComputrabajoDoesNotBlockValidFallbackMentioningRecaptcha(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	fetcher := &computrabajoStubFetcher{
+		searchHTML: `<html><body>
+			<article class="box_offer" data-id="VALIDFALLBACK1">
+				<h2><a class="js-o-link" href="/ofertas-de-trabajo/oferta-de-trabajo-de-dev-en-santiago-VALIDFALLBACK1">Desarrollador Web</a></h2>
+				<p class="dFlex"><a>Empresa Test</a></p>
+				<p class="fs16 fc_base mt5">Santiago</p>
+				<p class="fs13 fc_aux mt15">Hace 1 hora</p>
+			</article>
+		</body></html>`,
+		detailHTML: `<html><body>
+			<main class="detail_fs"><div class="container">
+				<p class="fs16">Empresa Test - Santiago</p>
+			</div></main>
+			<div class="box_detail"><div class="mb40 pb40 bb1">
+				<p>Integración de reCAPTCHA en formularios públicos y APIs REST.</p>
+			</div></div>
+		</body></html>`,
+	}
+	scraper := NewComputrabajoScraper(ComputrabajoOptions{
+		Fetcher:    fetcher,
+		Clock:      func() time.Time { return now },
+		CacheClock: func() time.Time { return now },
+		Sleep:      computrabajoNoSleep,
+		Random:     func() float64 { return 0.5 },
+	})
+
+	got, err := scraper.FetchJobs(ctx, []string{"golang"}, "Chile", 24, nil)
+	if err != nil {
+		t.Fatalf("FetchJobs() unexpected error: %v", err)
+	}
+	if len(got) != 1 || !strings.Contains(got[0].Description, "reCAPTCHA") {
+		t.Fatalf("valid fallback mentioning reCAPTCHA got = %+v, want 1 job", got)
+	}
+	if _, cached := scraper.cachedDetail("VALIDFALLBACK1"); !cached {
+		t.Fatal("valid fallback detail should be cached")
 	}
 }
