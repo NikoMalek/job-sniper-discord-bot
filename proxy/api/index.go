@@ -15,6 +15,8 @@ import (
 const defaultAllowedHosts = "www.chiletrabajos.cl,www.linkedin.com,cl.linkedin.com,*.computrabajo.com,firstjob.me,www.firstjob.me,www.getonbrd.com,www.trabajando.cl,freehire.me,www.bne.cl,www.laborum.cl,www.empleospublicos.cl"
 const defaultPostAllowedHosts = "www.bne.cl,www.laborum.cl"
 
+// proxyClient is reused across requests to share keep-alive connections and
+// TLS sessions without storing cookies (Jar is nil).
 var proxyClient = &http.Client{
 	Timeout: 15 * time.Second,
 	Transport: &http.Transport{
