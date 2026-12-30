@@ -13,7 +13,10 @@ import (
 
 const (
 	// defaultRequestTimeout bounds a single provider call.
-	defaultRequestTimeout = 20 * time.Second
+	// NVIDIA NIM models vary in latency: nemotron is fast (~1s), qwen can be
+	// fast (~1s) but occasionally slow (>1 min). 30 s keeps the failover to
+	// the next provider timely without waiting too long on a stalled call.
+	defaultRequestTimeout = 30 * time.Second
 	// defaultMaxBodyBytes bounds the provider response read into memory.
 	defaultMaxBodyBytes int64 = 2 << 20
 	// errorBodySnippet limits how much of a provider error body is kept.

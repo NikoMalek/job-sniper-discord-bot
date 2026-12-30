@@ -29,9 +29,12 @@ import (
 )
 
 const (
-	// DefaultDailyBudget is the default global daily LLM call budget for gray
+	// DefaultDailyBudget is the default per-guild daily call budget for gray
 	// zone judging (RELEVANCE_JUDGE_DAILY_BUDGET).
-	DefaultDailyBudget = 40
+	DefaultDailyBudget = 300
+	// DefaultGlobalDailyBudget caps total judge calls across all guilds
+	// (RELEVANCE_JUDGE_GLOBAL_DAILY_BUDGET).
+	DefaultGlobalDailyBudget = 300
 	// DefaultMaxBatch is the default number of gray jobs grouped into one LLM
 	// request (RELEVANCE_JUDGE_MAX_BATCH).
 	DefaultMaxBatch = 10
@@ -99,14 +102,20 @@ type Store interface {
 	PutRelevanceCache(ctx context.Context, verdict store.RelevanceVerdict) error
 	GetDailyUsage(ctx context.Context, dayUTC, scope string) (int64, error)
 	IncrementDailyUsage(ctx context.Context, dayUTC, scope string, delta int) (int64, error)
+	RecordDailyLLMTokenUsage(
+		ctx context.Context, dayUTC string, guildID int64, feature, provider, model string,
+		usage store.LLMTokenUsage,
+	) error
 }
 
 // Config configures a Judge. Zero values receive defaults.
 type Config struct {
 	// MaxBatch is the maximum number of gray jobs per LLM request.
 	MaxBatch int
-	// DailyBudget caps LLM requests per UTC day.
+	// DailyBudget caps LLM requests per guild and UTC day.
 	DailyBudget int
+	// GlobalDailyBudget caps LLM requests across all guilds and the UTC day.
+	GlobalDailyBudget int
 	// Clock is injectable for deterministic tests.
 	Clock Clock
 	// Logger receives operational logs; nil uses slog.Default().
@@ -158,6 +167,9 @@ func normalizeConfig(cfg Config) Config {
 	}
 	if cfg.DailyBudget <= 0 {
 		cfg.DailyBudget = DefaultDailyBudget
+	}
+	if cfg.GlobalDailyBudget <= 0 {
+		cfg.GlobalDailyBudget = DefaultGlobalDailyBudget
 	}
 	if cfg.Clock == nil {
 		cfg.Clock = SystemClock{}
@@ -228,6 +240,7 @@ type uniqueCandidate struct {
 // caller can fall back to its deterministic policy.
 func (j *Judge) EvaluateGrayBatch(
 	ctx context.Context,
+	guildID int64,
 	guildSummary string,
 	rules []matching.KeywordRule,
 	jobs []GrayJob,
@@ -284,7 +297,7 @@ func (j *Judge) EvaluateGrayBatch(
 			if end > len(uncached) {
 				end = len(uncached)
 			}
-			verdicts, err := j.evaluateChunk(ctx, guildSummary, rules, keywordsHash, uncached[start:end])
+			verdicts, err := j.evaluateChunk(ctx, guildID, guildSummary, rules, keywordsHash, uncached[start:end])
 			if err != nil {
 				firstErr = err
 				break
@@ -366,6 +379,7 @@ Reglas:
 
 func (j *Judge) evaluateChunk(
 	ctx context.Context,
+	guildID int64,
 	guildSummary string,
 	rules []matching.KeywordRule,
 	keywordsHash string,
@@ -410,11 +424,20 @@ func (j *Judge) evaluateChunk(
 	now := j.now()
 	day := now.Format(usageDayLayout)
 	if j.store != nil {
-		usage, err := j.store.GetDailyUsage(ctx, day, store.UsageScopeRelevanceJudge)
+		globalUsage, err := j.store.GetDailyUsage(ctx, day, store.UsageScopeRelevanceJudge)
 		if err != nil {
-			return nil, fmt.Errorf("relevance judge: read daily usage: %w", err)
+			return nil, fmt.Errorf("relevance judge: read global daily usage: %w", err)
 		}
-		if usage >= int64(j.cfg.DailyBudget) {
+		if globalUsage >= int64(j.cfg.GlobalDailyBudget) {
+			return nil, ErrDailyBudgetExhausted
+		}
+		guildUsage, err := j.store.GetDailyUsage(
+			ctx, day, store.GuildRelevanceJudgeUsageScope(guildID),
+		)
+		if err != nil {
+			return nil, fmt.Errorf("relevance judge: read guild daily usage: %w", err)
+		}
+		if guildUsage >= int64(j.cfg.DailyBudget) {
 			return nil, ErrDailyBudgetExhausted
 		}
 	}
@@ -435,10 +458,33 @@ func (j *Judge) evaluateChunk(
 		return nil, fmt.Errorf("relevance judge: llm call: %w", callErr)
 	}
 	if j.store != nil {
+		if err := j.store.RecordDailyLLMTokenUsage(
+			ctx, day, guildID, store.LLMUsageFeatureRelevanceJudge,
+			response.Provider, response.Model,
+			store.LLMTokenUsage{
+				PromptTokens:     response.Usage.PromptTokens,
+				CompletionTokens: response.Usage.CompletionTokens,
+				TotalTokens:      response.Usage.TotalTokens,
+				Reported:         response.Usage.Reported,
+			},
+		); err != nil {
+			j.cfg.Logger.Warn(
+				"relevance judge token usage could not be recorded",
+				"guild_id", guildID,
+				"provider", response.Provider,
+				"model", response.Model,
+				"error", err,
+			)
+		}
 		if _, err := j.store.IncrementDailyUsage(
 			ctx, day, store.UsageScopeRelevanceJudge, 1,
 		); err != nil {
-			return nil, fmt.Errorf("relevance judge: record daily usage: %w", err)
+			return nil, fmt.Errorf("relevance judge: record global daily usage: %w", err)
+		}
+		if _, err := j.store.IncrementDailyUsage(
+			ctx, day, store.GuildRelevanceJudgeUsageScope(guildID), 1,
+		); err != nil {
+			return nil, fmt.Errorf("relevance judge: record guild daily usage: %w", err)
 		}
 	}
 

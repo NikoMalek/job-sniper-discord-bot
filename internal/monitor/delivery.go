@@ -280,7 +280,9 @@ func (m *Monitor) deliver(
 				Match: plan.match,
 			})
 		}
-		verdicts, judgeErr := m.judge.EvaluateGrayBatch(ctx, summary, judgeRules, candidates)
+		verdicts, judgeErr := m.judge.EvaluateGrayBatch(
+			ctx, config.GuildID, summary, judgeRules, candidates,
+		)
 		if judgeErr != nil {
 			m.log.Warn(fmt.Sprintf(
 				"Relevance judge failed for guild %d; falling back to deterministic gray-zone policy: %v",

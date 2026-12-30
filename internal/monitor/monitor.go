@@ -132,6 +132,7 @@ type KeywordProfiler interface {
 type RelevanceJudge interface {
 	EvaluateGrayBatch(
 		ctx context.Context,
+		guildID int64,
 		guildSummary string,
 		rules []matching.KeywordRule,
 		jobs []judge.GrayJob,

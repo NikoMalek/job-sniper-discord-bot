@@ -77,7 +77,8 @@ func run(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	keywordProfiler := profiler.NewKeywordProfiler(database, llmClient, profilerConfig)
+	titleOnly, contextRequired, normal := catalog.KeywordPolicies().PolicySets()
+	keywordProfiler := profiler.NewKeywordProfiler(database, llmClient, profilerConfig, titleOnly, contextRequired, normal)
 	judgeConfig, judgeMode, err := relevanceJudgeConfig()
 	if err != nil {
 		return err
@@ -85,8 +86,9 @@ func run(ctx context.Context) (err error) {
 	relevanceJudge := judge.New(database, llmClient, judgeConfig)
 	llmEnabled := llmClient != nil && llmClient.Enabled()
 	slog.Info(fmt.Sprintf(
-		"Relevance judge configured: mode=%s daily_budget=%d max_batch=%d llm_enabled=%t",
-		judgeMode, judgeConfig.DailyBudget, judgeConfig.MaxBatch, llmEnabled,
+		"Relevance judge configured: mode=%s guild_daily_budget=%d global_daily_budget=%d max_batch=%d llm_enabled=%t",
+		judgeMode, judgeConfig.DailyBudget, judgeConfig.GlobalDailyBudget,
+		judgeConfig.MaxBatch, llmEnabled,
 	))
 	queued, err := keywordProfiler.EnqueueMissingGuilds(ctx)
 	if err != nil {
@@ -208,6 +210,12 @@ func relevanceJudgeConfig() (judge.Config, judge.Mode, error) {
 	if err != nil {
 		return judge.Config{}, "", err
 	}
+	globalBudget, err := envIntLookup(
+		os.LookupEnv, "RELEVANCE_JUDGE_GLOBAL_DAILY_BUDGET", judge.DefaultGlobalDailyBudget,
+	)
+	if err != nil {
+		return judge.Config{}, "", err
+	}
 	maxBatch, err := envIntLookup(os.LookupEnv, "RELEVANCE_JUDGE_MAX_BATCH", judge.DefaultMaxBatch)
 	if err != nil {
 		return judge.Config{}, "", err
@@ -218,8 +226,9 @@ func relevanceJudgeConfig() (judge.Config, judge.Mode, error) {
 		return judge.Config{}, "", fmt.Errorf("RELEVANCE_JUDGE_MODE: %w", err)
 	}
 	return judge.Config{
-		DailyBudget: budget,
-		MaxBatch:    maxBatch,
+		DailyBudget:       budget,
+		GlobalDailyBudget: globalBudget,
+		MaxBatch:          maxBatch,
 	}, mode, nil
 }
 

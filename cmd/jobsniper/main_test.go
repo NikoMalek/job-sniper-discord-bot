@@ -201,6 +201,7 @@ func TestKeywordProfilerConfigRejectsInvalidValues(t *testing.T) {
 func TestRelevanceJudgeConfigUsesDefaultsWhenEnvEmpty(t *testing.T) {
 	t.Setenv("RELEVANCE_JUDGE_MODE", "")
 	t.Setenv("RELEVANCE_JUDGE_DAILY_BUDGET", "")
+	t.Setenv("RELEVANCE_JUDGE_GLOBAL_DAILY_BUDGET", "")
 	t.Setenv("RELEVANCE_JUDGE_MAX_BATCH", "")
 	cfg, mode, err := relevanceJudgeConfig()
 	if err != nil {
@@ -212,6 +213,9 @@ func TestRelevanceJudgeConfigUsesDefaultsWhenEnvEmpty(t *testing.T) {
 	if cfg.DailyBudget != judge.DefaultDailyBudget {
 		t.Fatalf("DailyBudget = %d, want %d", cfg.DailyBudget, judge.DefaultDailyBudget)
 	}
+	if cfg.GlobalDailyBudget != judge.DefaultGlobalDailyBudget {
+		t.Fatalf("GlobalDailyBudget = %d, want %d", cfg.GlobalDailyBudget, judge.DefaultGlobalDailyBudget)
+	}
 	if cfg.MaxBatch != judge.DefaultMaxBatch {
 		t.Fatalf("MaxBatch = %d, want %d", cfg.MaxBatch, judge.DefaultMaxBatch)
 	}
@@ -220,13 +224,15 @@ func TestRelevanceJudgeConfigUsesDefaultsWhenEnvEmpty(t *testing.T) {
 func TestRelevanceJudgeConfigReadsEnvironment(t *testing.T) {
 	t.Setenv("RELEVANCE_JUDGE_MODE", "enforce")
 	t.Setenv("RELEVANCE_JUDGE_DAILY_BUDGET", "7")
+	t.Setenv("RELEVANCE_JUDGE_GLOBAL_DAILY_BUDGET", "99")
 	t.Setenv("RELEVANCE_JUDGE_MAX_BATCH", "3")
 	cfg, mode, err := relevanceJudgeConfig()
 	if err != nil {
 		t.Fatalf("relevanceJudgeConfig() error = %v", err)
 	}
-	if mode != judge.ModeEnforce || cfg.DailyBudget != 7 || cfg.MaxBatch != 3 {
-		t.Fatalf("relevanceJudgeConfig() = %+v / %q, want enforce / 7 / 3", cfg, mode)
+	if mode != judge.ModeEnforce || cfg.DailyBudget != 7 ||
+		cfg.GlobalDailyBudget != 99 || cfg.MaxBatch != 3 {
+		t.Fatalf("relevanceJudgeConfig() = %+v / %q, want enforce / 7 / 99 / 3", cfg, mode)
 	}
 }
 
@@ -238,12 +244,15 @@ func TestRelevanceJudgeConfigRejectsInvalidValues(t *testing.T) {
 		{"RELEVANCE_JUDGE_MODE", "invalid"},
 		{"RELEVANCE_JUDGE_DAILY_BUDGET", "abc"},
 		{"RELEVANCE_JUDGE_DAILY_BUDGET", "0"},
+		{"RELEVANCE_JUDGE_GLOBAL_DAILY_BUDGET", "bad"},
+		{"RELEVANCE_JUDGE_GLOBAL_DAILY_BUDGET", "0"},
 		{"RELEVANCE_JUDGE_MAX_BATCH", "-1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.key+"="+tt.value, func(t *testing.T) {
 			t.Setenv("RELEVANCE_JUDGE_MODE", "")
 			t.Setenv("RELEVANCE_JUDGE_DAILY_BUDGET", "")
+			t.Setenv("RELEVANCE_JUDGE_GLOBAL_DAILY_BUDGET", "")
 			t.Setenv("RELEVANCE_JUDGE_MAX_BATCH", "")
 			t.Setenv(tt.key, tt.value)
 			if _, _, err := relevanceJudgeConfig(); err == nil {

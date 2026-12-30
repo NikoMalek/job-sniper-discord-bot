@@ -205,6 +205,23 @@ CREATE TABLE IF NOT EXISTS llm_daily_usage (
     PRIMARY KEY (day_utc, scope)
 );
 
+CREATE TABLE IF NOT EXISTS llm_daily_token_usage (
+    day_utc TEXT NOT NULL,
+    guild_id INTEGER NOT NULL CHECK (guild_id >= 0),
+    feature TEXT NOT NULL CHECK (feature IN ('keyword_profiler', 'relevance_judge')),
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    requests INTEGER NOT NULL DEFAULT 0 CHECK (requests >= 0),
+    reported_requests INTEGER NOT NULL DEFAULT 0 CHECK (reported_requests >= 0),
+    prompt_tokens INTEGER NOT NULL DEFAULT 0 CHECK (prompt_tokens >= 0),
+    completion_tokens INTEGER NOT NULL DEFAULT 0 CHECK (completion_tokens >= 0),
+    total_tokens INTEGER NOT NULL DEFAULT 0 CHECK (total_tokens >= 0),
+    PRIMARY KEY (day_utc, guild_id, feature, provider, model)
+);
+
+CREATE INDEX IF NOT EXISTS idx_llm_daily_token_usage_guild_day
+    ON llm_daily_token_usage(guild_id, day_utc);
+
 CREATE TABLE IF NOT EXISTS relevance_judge_cache (
     job_hash TEXT NOT NULL,
     keywords_hash TEXT NOT NULL,

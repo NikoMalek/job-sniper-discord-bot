@@ -32,6 +32,7 @@ type ProviderConfig struct {
 	Model       string
 	APIKey      string
 	SupportsPDF bool
+	Thinking    *bool
 }
 
 // String renders the config for logs without exposing the API key.
@@ -73,9 +74,10 @@ func LoadConfigFromEnvLookup(ctx context.Context, lookup EnvLookup) (Config, err
 // LoadChain parses the chain named by envName (for example LLM_CHAIN or
 // LLM_CV_CHAIN). Each comma-separated entry is an uppercase provider ID whose
 // settings live in LLM_<ID>_KIND, LLM_<ID>_BASE_URL, LLM_<ID>_MODEL,
-// LLM_<ID>_API_KEY and LLM_<ID>_SUPPORTS_PDF. A missing or empty chain yields
-// an empty slice and no error, so the bot runs in clean heuristic mode. Only
-// entries declared in the chain are validated.
+// LLM_<ID>_API_KEY, LLM_<ID>_SUPPORTS_PDF and optionally
+// LLM_<ID>_THINKING. A missing or empty chain yields an empty slice and no
+// error, so the bot runs in clean heuristic mode. Only entries declared in the
+// chain are validated.
 func LoadChain(ctx context.Context, envName string, lookup EnvLookup) ([]ProviderConfig, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("load llm chain %s: %w", envName, err)
@@ -156,6 +158,18 @@ func loadProvider(id string, lookup EnvLookup) (ProviderConfig, error) {
 		supportsPDF = parsed
 	}
 
+	var thinking *bool
+	thinkingText := strings.TrimSpace(valueOr(lookup, "LLM_"+id+"_THINKING"))
+	if thinkingText != "" {
+		parsed, err := strconv.ParseBool(thinkingText)
+		if err != nil {
+			return ProviderConfig{}, fmt.Errorf(
+				"provider %s: LLM_%s_THINKING must be a boolean", id, id,
+			)
+		}
+		thinking = &parsed
+	}
+
 	config := ProviderConfig{
 		ID:          id,
 		Kind:        kind,
@@ -163,6 +177,7 @@ func loadProvider(id string, lookup EnvLookup) (ProviderConfig, error) {
 		Model:       model,
 		APIKey:      strings.TrimSpace(valueOr(lookup, "LLM_"+id+"_API_KEY")),
 		SupportsPDF: supportsPDF,
+		Thinking:    thinking,
 	}
 	if err := validateProviderConfig(config); err != nil {
 		return ProviderConfig{}, err
@@ -181,6 +196,12 @@ func validateProviderConfig(config ProviderConfig) error {
 		return fmt.Errorf(
 			"provider %s: kind %q must be %q or %q",
 			config.ID, config.Kind, KindOpenAICompat, KindGemini,
+		)
+	}
+	if config.Thinking != nil && config.Kind != KindOpenAICompat {
+		return fmt.Errorf(
+			"provider %s: LLM_%s_THINKING is only supported for openai_compat providers",
+			config.ID, config.ID,
 		)
 	}
 	if strings.TrimSpace(config.Model) == "" {

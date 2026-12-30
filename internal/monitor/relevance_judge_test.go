@@ -24,6 +24,7 @@ type fakeRelevanceJudge struct {
 
 func (f *fakeRelevanceJudge) EvaluateGrayBatch(
 	_ context.Context,
+	_ int64,
 	_ string,
 	_ []matching.KeywordRule,
 	jobs []judge.GrayJob,

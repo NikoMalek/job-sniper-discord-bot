@@ -180,6 +180,7 @@ func TestEvaluateGrayBatchBatchesJobsAndCachesVerdicts(t *testing.T) {
 			Text:     resultJSON(t, results),
 			Provider: "fake-provider",
 			Model:    "fake-model",
+			Usage:    llm.TokenUsage{PromptTokens: 100, CompletionTokens: 20, TotalTokens: 120, Reported: true},
 		}, nil
 	}
 	j := New(st, client, Config{
@@ -194,7 +195,7 @@ func TestEvaluateGrayBatchBatchesJobsAndCachesVerdicts(t *testing.T) {
 		grayJob("2", "Analista de Datos", "Descripcion general con backend mencionado."),
 		grayJob("3", "Soporte TI", "Otro texto que menciona backend de pasada."),
 	}
-	verdicts, err := j.EvaluateGrayBatch(ctx, "Servidor enfocado en backend.", judgeRules(), jobs)
+	verdicts, err := j.EvaluateGrayBatch(ctx, 1, "Servidor enfocado en backend.", judgeRules(), jobs)
 	if err != nil {
 		t.Fatalf("EvaluateGrayBatch() error = %v", err)
 	}
@@ -241,7 +242,7 @@ func TestEvaluateGrayBatchBatchesJobsAndCachesVerdicts(t *testing.T) {
 	}
 
 	// Same batch again: every verdict comes from the SQLite cache, 0 LLM calls.
-	second, err := j.EvaluateGrayBatch(ctx, "Servidor enfocado en backend.", judgeRules(), jobs)
+	second, err := j.EvaluateGrayBatch(ctx, 1, "Servidor enfocado en backend.", judgeRules(), jobs)
 	if err != nil {
 		t.Fatalf("second EvaluateGrayBatch() error = %v", err)
 	}
@@ -263,7 +264,7 @@ func TestEvaluateGrayBatchBatchesJobsAndCachesVerdicts(t *testing.T) {
 	repost.Job.ID = "repost-999"
 	repost.Job.Source = "Get on Board"
 	repost.Job.URL = "https://example.com/getonboard/repost-999"
-	third, err := j.EvaluateGrayBatch(ctx, "Servidor enfocado en backend.", judgeRules(), []GrayJob{repost})
+	third, err := j.EvaluateGrayBatch(ctx, 2, "Servidor enfocado en backend.", judgeRules(), []GrayJob{repost})
 	if err != nil {
 		t.Fatalf("repost EvaluateGrayBatch() error = %v", err)
 	}
@@ -272,6 +273,22 @@ func TestEvaluateGrayBatchBatchesJobsAndCachesVerdicts(t *testing.T) {
 	}
 	if len(third) != 1 || !third[0].FromCache || third[0].JobID != "repost-999" {
 		t.Fatalf("repost verdicts = %+v", third)
+	}
+	globalUsage, err := st.ListDailyLLMTokenUsage(ctx, "2026-12-26", 0)
+	if err != nil {
+		t.Fatalf("ListDailyLLMTokenUsage(global): %v", err)
+	}
+	guildUsage, err := st.ListDailyLLMTokenUsage(ctx, "2026-12-26", 1)
+	if err != nil {
+		t.Fatalf("ListDailyLLMTokenUsage(guild): %v", err)
+	}
+	if len(globalUsage) != 1 || globalUsage[0].Requests != 1 ||
+		globalUsage[0].TotalTokens != 120 || globalUsage[0].ReportedRequests != 1 {
+		t.Fatalf("global token usage = %+v", globalUsage)
+	}
+	if len(guildUsage) != 1 || guildUsage[0].GuildID != 1 ||
+		guildUsage[0].TotalTokens != 120 {
+		t.Fatalf("guild token usage = %+v", guildUsage)
 	}
 }
 
@@ -294,10 +311,11 @@ func TestEvaluateGrayBatchRespectsDailyBudgetAndResetsNextDay(t *testing.T) {
 		return llm.Response{Text: resultJSON(t, results), Provider: "fake"}, nil
 	}
 	j := New(st, client, Config{
-		MaxBatch:    2,
-		DailyBudget: 1,
-		Clock:       clock,
-		Logger:      discardLogger(),
+		MaxBatch:          2,
+		DailyBudget:       10,
+		GlobalDailyBudget: 1,
+		Clock:             clock,
+		Logger:            discardLogger(),
 	})
 	jobs := []GrayJob{
 		grayJob("1", "Backend 1", "backend uno"),
@@ -305,7 +323,7 @@ func TestEvaluateGrayBatchRespectsDailyBudgetAndResetsNextDay(t *testing.T) {
 		grayJob("3", "Backend 3", "backend tres"),
 	}
 
-	verdicts, err := j.EvaluateGrayBatch(ctx, "resumen", judgeRules(), jobs)
+	verdicts, err := j.EvaluateGrayBatch(ctx, 1, "resumen", judgeRules(), jobs)
 	if !errors.Is(err, ErrDailyBudgetExhausted) {
 		t.Fatalf("EvaluateGrayBatch() error = %v, want ErrDailyBudgetExhausted", err)
 	}
@@ -326,7 +344,7 @@ func TestEvaluateGrayBatchRespectsDailyBudgetAndResetsNextDay(t *testing.T) {
 	// Next UTC day: budget resets, the two cached jobs cost 0 calls and the
 	// third one is finally evaluated by the LLM.
 	clock.Advance(24 * time.Hour)
-	verdicts, err = j.EvaluateGrayBatch(ctx, "resumen", judgeRules(), jobs)
+	verdicts, err = j.EvaluateGrayBatch(ctx, 1, "resumen", judgeRules(), jobs)
 	if err != nil {
 		t.Fatalf("next day EvaluateGrayBatch() error = %v", err)
 	}
@@ -344,6 +362,69 @@ func TestEvaluateGrayBatchRespectsDailyBudgetAndResetsNextDay(t *testing.T) {
 	}
 	if cached != 2 {
 		t.Fatalf("cached verdicts = %d, want 2", cached)
+	}
+}
+
+func TestEvaluateGrayBatchEnforcesPerGuildAndGlobalBudgets(t *testing.T) {
+	ctx := context.Background()
+	st := openJudgeStore(t)
+	clock := newFakeClock(time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC))
+	client := &fakeLLM{enabled: true}
+	client.handler = func(req llm.Request, _ int) (llm.Response, error) {
+		decoded := decodePrompt(t, req)
+		results := make([]map[string]any, 0, len(decoded.Jobs))
+		for _, item := range decoded.Jobs {
+			results = append(results, map[string]any{
+				"id":         item.ID,
+				"relevant":   true,
+				"confidence": 0.8,
+				"reason":     "ok",
+			})
+		}
+		return llm.Response{Text: resultJSON(t, results), Provider: "fake"}, nil
+	}
+	j := New(st, client, Config{
+		DailyBudget:       1,
+		GlobalDailyBudget: 2,
+		Clock:             clock,
+		Logger:            discardLogger(),
+	})
+
+	first := []GrayJob{grayJob("1", "Backend 1", "backend uno")}
+	second := []GrayJob{grayJob("2", "Backend 2", "backend dos")}
+	third := []GrayJob{grayJob("3", "Backend 3", "backend tres")}
+	if _, err := j.EvaluateGrayBatch(ctx, 10, "resumen", judgeRules(), first); err != nil {
+		t.Fatalf("first guild 10 call: %v", err)
+	}
+	if _, err := j.EvaluateGrayBatch(ctx, 10, "resumen", judgeRules(), second); !errors.Is(err, ErrDailyBudgetExhausted) {
+		t.Fatalf("second guild 10 call error = %v, want per-guild daily budget exhausted", err)
+	}
+	if _, err := j.EvaluateGrayBatch(ctx, 20, "resumen", judgeRules(), second); err != nil {
+		t.Fatalf("first guild 20 call: %v", err)
+	}
+	if _, err := j.EvaluateGrayBatch(ctx, 30, "resumen", judgeRules(), third); !errors.Is(err, ErrDailyBudgetExhausted) {
+		t.Fatalf("guild 30 call error = %v, want global daily budget exhausted", err)
+	}
+	if got := client.callCount(); got != 2 {
+		t.Fatalf("LLM calls = %d, want 2", got)
+	}
+
+	for _, scope := range []struct {
+		name string
+		want int64
+	}{
+		{name: store.UsageScopeRelevanceJudge, want: 2},
+		{name: store.GuildRelevanceJudgeUsageScope(10), want: 1},
+		{name: store.GuildRelevanceJudgeUsageScope(20), want: 1},
+		{name: store.GuildRelevanceJudgeUsageScope(30), want: 0},
+	} {
+		usage, err := st.GetDailyUsage(ctx, "2026-12-26", scope.name)
+		if err != nil {
+			t.Fatalf("GetDailyUsage(%q): %v", scope.name, err)
+		}
+		if usage != scope.want {
+			t.Errorf("daily usage %q = %d, want %d", scope.name, usage, scope.want)
+		}
 	}
 }
 
@@ -379,7 +460,7 @@ func TestEvaluateGrayBatchFallsBackOnInvalidResponseAndErrors(t *testing.T) {
 				grayJob("1", "Backend 1", "backend uno"),
 				grayJob("2", "Backend 2", "backend dos"),
 			}
-			verdicts, err := j.EvaluateGrayBatch(ctx, "resumen", judgeRules(), jobs)
+			verdicts, err := j.EvaluateGrayBatch(ctx, 1, "resumen", judgeRules(), jobs)
 			if err == nil {
 				t.Fatal("EvaluateGrayBatch() error = nil, want fallback error")
 			}
@@ -408,7 +489,7 @@ func TestEvaluateGrayBatchWithoutLLMIsCacheOnly(t *testing.T) {
 	client := &fakeLLM{enabled: false}
 	j := New(st, client, Config{Logger: discardLogger()})
 	verdicts, err := j.EvaluateGrayBatch(
-		ctx, "resumen", judgeRules(), []GrayJob{grayJob("1", "Backend", "backend")},
+		ctx, 1, "resumen", judgeRules(), []GrayJob{grayJob("1", "Backend", "backend")},
 	)
 	if err != nil {
 		t.Fatalf("EvaluateGrayBatch() error = %v", err)

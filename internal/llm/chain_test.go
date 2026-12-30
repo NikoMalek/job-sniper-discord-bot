@@ -29,8 +29,8 @@ func TestChainFallbackOnRateLimit(t *testing.T) {
 	defer secondary.Close()
 
 	chain := newTestChain(t, clock,
-		testProvider("PRIMARY", KindOpenAICompat, primary.URL, "gpt-4o-mini", "sk-primary", false),
-		testProvider("SECONDARY", KindOpenAICompat, secondary.URL, "gpt-4o-mini", "sk-secondary", false),
+		testProvider("PRIMARY", KindOpenAICompat, primary.URL, "claude-3-5-sonnet", "sk-primary", false),
+		testProvider("SECONDARY", KindOpenAICompat, secondary.URL, "claude-3-5-sonnet", "sk-secondary", false),
 	)
 
 	response, err := chain.Complete(context.Background(), Request{UserPrompt: "hi"})
@@ -41,7 +41,7 @@ func TestChainFallbackOnRateLimit(t *testing.T) {
 	if response.Provider != "SECONDARY" {
 		t.Errorf("Provider = %q, want SECONDARY", response.Provider)
 	}
-	if response.Model != "gpt-4o-mini" {
+	if response.Model != "claude-3-5-sonnet" {
 		t.Errorf("Model = %q", response.Model)
 	}
 	if primaryHits.Load() != 1 || secondaryHits.Load() != 1 {
@@ -62,7 +62,7 @@ func TestChainBreakerCooldownAndLadder(t *testing.T) {
 	defer server.Close()
 
 	chain := newTestChain(t, clock,
-		testProvider("FLAKY", KindOpenAICompat, server.URL, "gpt-4o-mini", "sk-flaky", false),
+		testProvider("FLAKY", KindOpenAICompat, server.URL, "claude-3-5-sonnet", "sk-flaky", false),
 	)
 
 	// Attempt 1: fails, breaker not open yet (limit is 2).
@@ -136,7 +136,7 @@ func TestChainRetryAfterCooldown(t *testing.T) {
 	defer server.Close()
 
 	chain := newTestChain(t, clock,
-		testProvider("RATE_LIMITED", KindOpenAICompat, server.URL, "gpt-4o-mini", "sk-rl", false),
+		testProvider("RATE_LIMITED", KindOpenAICompat, server.URL, "claude-3-5-sonnet", "sk-rl", false),
 	)
 
 	// Two failures open the breaker; Retry-After (120 s) wins over the 60 s ladder.
@@ -174,7 +174,7 @@ func TestChainDailyQuotaLockAndUTCReset(t *testing.T) {
 	defer server.Close()
 
 	chain := newTestChain(t, clock,
-		testProvider("QUOTA", KindGemini, server.URL, "gemini-2.5-flash", "gem-key", false),
+		testProvider("QUOTA", KindGemini, server.URL, "gemini-1.5-pro", "gem-key", false),
 	)
 
 	// First call hits the provider and gets locked until the next UTC midnight.
@@ -547,7 +547,7 @@ func TestChainErrorMessagesNeverContainAPIKeys(t *testing.T) {
 
 	chain := newTestChain(t, clock,
 		testProvider("OPENAI_KEY", KindOpenAICompat, openAIServer.URL, "m1", secretKey, false),
-		testProvider("GEMINI_KEY", KindGemini, geminiServer.URL, "gemini-2.5-flash", secretKey, false),
+		testProvider("GEMINI_KEY", KindGemini, geminiServer.URL, "gemini-1.5-pro", secretKey, false),
 	)
 	_, err := chain.Complete(context.Background(), Request{UserPrompt: "hi"})
 	if err == nil {

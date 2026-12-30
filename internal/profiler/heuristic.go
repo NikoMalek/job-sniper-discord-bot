@@ -81,8 +81,10 @@ func ComputeKeywordsHash(keywords []string) string {
 // HeuristicTermScore applies the deterministic base Go heuristic used before
 // any LLM profile is available. Multiword phrases are high/normal, generic
 // catalog terms and very short ambiguous terms need context, and the rest are
-// medium/normal.
-func HeuristicTermScore(term string) TermScore {
+// medium/normal. titleOnly/contextRequired/normal are editable policy lists
+// loaded from internal/data/keyword_policies.json; when empty, the function
+// falls back to the length-based default rules.
+func HeuristicTermScore(term string, titleOnly, contextRequired, normal map[string]struct{}) TermScore {
 	norm := matching.Normalize(term)
 	score := TermScore{
 		Term:   norm,
@@ -103,11 +105,29 @@ func HeuristicTermScore(term string) TermScore {
 		score.Reason = "frase específica de varias palabras"
 		return score
 	}
-	if norm == "it" {
-		score.Weight = store.TermWeightLow
-		score.Policy = store.TermPolicyContextRequired
-		score.Reason = "término ambiguo en inglés (pronombre o tecnología)"
-		return score
+	if titleOnly != nil {
+		if _, ok := titleOnly[norm]; ok {
+			score.Weight = store.TermWeightLow
+			score.Policy = store.TermPolicyTitleOnly
+			score.Reason = "sigla ultra corta ambigua; solo tiene sentido en el título"
+			return score
+		}
+	}
+	if contextRequired != nil {
+		if _, ok := contextRequired[norm]; ok {
+			score.Weight = store.TermWeightLow
+			score.Policy = store.TermPolicyContextRequired
+			score.Reason = "término genérico requiere contexto"
+			return score
+		}
+	}
+	if normal != nil {
+		if _, ok := normal[norm]; ok {
+			score.Weight = store.TermWeightMedium
+			score.Policy = store.TermPolicyNormal
+			score.Reason = "término de rol técnico estándar"
+			return score
+		}
 	}
 	if utf8.RuneCountInString(norm) <= shortKeywordMaxRunes {
 		score.Weight = store.TermWeightLow

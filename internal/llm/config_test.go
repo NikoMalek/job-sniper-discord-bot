@@ -42,12 +42,13 @@ func TestLoadChainParsesEntries(t *testing.T) {
 		"LLM_CHAIN":                " primary , secondary ,PRIMARY",
 		"LLM_PRIMARY_KIND":         "openai_compat",
 		"LLM_PRIMARY_BASE_URL":     "https://api.example.com/v1/",
-		"LLM_PRIMARY_MODEL":        "gpt-4o-mini",
+		"LLM_PRIMARY_MODEL":        "claude-3-5-sonnet",
 		"LLM_PRIMARY_API_KEY":      "sk-primary",
 		"LLM_PRIMARY_SUPPORTS_PDF": "true",
 		"LLM_SECONDARY_KIND":       "gemini",
-		"LLM_SECONDARY_MODEL":      "gemini-2.5-flash",
+		"LLM_SECONDARY_MODEL":      "gemini-1.5-pro",
 		"LLM_SECONDARY_API_KEY":    "gem-key",
+		"LLM_SECONDARY_THINKING":   "  ",
 	}
 	configs, err := LoadChain(context.Background(), "LLM_CHAIN", envMap(values))
 	if err != nil {
@@ -67,7 +68,7 @@ func TestLoadChainParsesEntries(t *testing.T) {
 	if primary.BaseURL != "https://api.example.com/v1/" {
 		t.Errorf("primary base URL = %q", primary.BaseURL)
 	}
-	if primary.Model != "gpt-4o-mini" {
+	if primary.Model != "claude-3-5-sonnet" {
 		t.Errorf("primary model = %q", primary.Model)
 	}
 	if primary.APIKey != "sk-primary" {
@@ -86,6 +87,72 @@ func TestLoadChainParsesEntries(t *testing.T) {
 	}
 	if secondary.SupportsPDF {
 		t.Error("secondary SupportsPDF = true, want false (unset)")
+	}
+	if secondary.Thinking != nil {
+		t.Errorf("secondary Thinking = %v, want nil when unset", *secondary.Thinking)
+	}
+}
+
+func TestLoadChainParsesOptionalThinking(t *testing.T) {
+	for _, testCase := range []struct {
+		value string
+		want  bool
+	}{
+		{value: "false", want: false},
+		{value: "true", want: true},
+	} {
+		t.Run(testCase.value, func(t *testing.T) {
+			configs, err := LoadChain(context.Background(), "LLM_CHAIN", envMap(map[string]string{
+				"LLM_CHAIN":         "QWEN",
+				"LLM_QWEN_KIND":     "openai_compat",
+				"LLM_QWEN_BASE_URL": "https://api.example.com/v1",
+				"LLM_QWEN_MODEL":    "claude-3-5-sonnet",
+				"LLM_QWEN_THINKING": testCase.value,
+			}))
+			if err != nil {
+				t.Fatalf("LoadChain: %v", err)
+			}
+			if len(configs) != 1 || configs[0].Thinking == nil {
+				t.Fatalf("Thinking config = %+v, want one explicit value", configs)
+			}
+			if *configs[0].Thinking != testCase.want {
+				t.Errorf("Thinking = %t, want %t", *configs[0].Thinking, testCase.want)
+			}
+		})
+	}
+}
+
+func TestLoadChainRejectsInvalidThinkingAndUnsupportedProvider(t *testing.T) {
+	cases := []struct {
+		name   string
+		values map[string]string
+	}{
+		{
+			name: "invalid boolean",
+			values: map[string]string{
+				"LLM_CHAIN":         "QWEN",
+				"LLM_QWEN_KIND":     "openai_compat",
+				"LLM_QWEN_BASE_URL": "https://api.example.com/v1",
+				"LLM_QWEN_MODEL":    "claude-3-5-sonnet",
+				"LLM_QWEN_THINKING": "sometimes",
+			},
+		},
+		{
+			name: "unsupported provider kind",
+			values: map[string]string{
+				"LLM_CHAIN":           "GEMINI",
+				"LLM_GEMINI_KIND":     "gemini",
+				"LLM_GEMINI_MODEL":    "gemini-1.5-pro",
+				"LLM_GEMINI_THINKING": "false",
+			},
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if _, err := LoadChain(context.Background(), "LLM_CHAIN", envMap(testCase.values)); err == nil {
+				t.Fatal("LoadChain returned nil error, want validation error")
+			}
+		})
 	}
 }
 
@@ -168,7 +235,7 @@ func TestLoadChainCanceledContext(t *testing.T) {
 }
 
 func TestProviderConfigStringRedactsAPIKey(t *testing.T) {
-	config := testProvider("PRIMARY", KindOpenAICompat, "https://api.example.com", "gpt-4o-mini", "sk-super-secret", true)
+	config := testProvider("PRIMARY", KindOpenAICompat, "https://api.example.com", "claude-3-5-sonnet", "sk-super-secret", true)
 	rendered := config.String()
 	if strings.Contains(rendered, "sk-super-secret") {
 		t.Fatalf("String() leaked the API key: %s", rendered)
@@ -176,7 +243,7 @@ func TestProviderConfigStringRedactsAPIKey(t *testing.T) {
 	if !strings.Contains(rendered, "<redacted>") {
 		t.Errorf("String() = %s, want api_key=<redacted>", rendered)
 	}
-	if !strings.Contains(rendered, "PRIMARY") || !strings.Contains(rendered, "gpt-4o-mini") {
+	if !strings.Contains(rendered, "PRIMARY") || !strings.Contains(rendered, "claude-3-5-sonnet") {
 		t.Errorf("String() = %s, want id and model", rendered)
 	}
 }
@@ -185,11 +252,11 @@ func TestLoadConfigFromEnvLookup(t *testing.T) {
 	values := map[string]string{
 		"LLM_CHAIN":       "A",
 		"LLM_A_KIND":      "gemini",
-		"LLM_A_MODEL":     "gemini-2.5-flash",
+		"LLM_A_MODEL":     "gemini-1.5-pro",
 		"LLM_CV_CHAIN":    "CV",
 		"LLM_CV_KIND":     "openai_compat",
 		"LLM_CV_BASE_URL": "https://cv.example.com/v1",
-		"LLM_CV_MODEL":    "qwen-cv",
+		"LLM_CV_MODEL":    "claude-3-5-sonnet",
 	}
 	config, err := LoadConfigFromEnvLookup(context.Background(), envMap(values))
 	if err != nil {
@@ -205,7 +272,7 @@ func TestLoadConfigFromEnvLookup(t *testing.T) {
 
 func TestNewChainNormalizesGeminiDefaults(t *testing.T) {
 	chain, err := NewChain([]ProviderConfig{
-		{ID: " gemini-default ", Kind: "gemini", Model: "gemini-2.5-flash"},
+		{ID: " gemini-default ", Kind: "gemini", Model: "gemini-1.5-pro"},
 	}, Options{})
 	if err != nil {
 		t.Fatalf("NewChain: %v", err)

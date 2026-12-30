@@ -42,16 +42,49 @@ const (
 	ProfileStatusFailed    = "failed"
 )
 
-// Usage scopes stored in llm_daily_usage for the global daily budgets.
+// Usage scopes stored in llm_daily_usage for daily LLM budgets.
 const (
 	UsageScopeKeywordProfiler = "keyword_profiler"
 	UsageScopeRelevanceJudge  = "relevance_judge"
+
+	LLMUsageFeatureKeywordProfiler = "keyword_profiler"
+	LLMUsageFeatureRelevanceJudge  = "relevance_judge"
 )
+
+// LLMTokenUsage is the token metadata for one successful provider response.
+// Reported is false when the provider omits usage details.
+type LLMTokenUsage struct {
+	PromptTokens     int64
+	CompletionTokens int64
+	TotalTokens      int64
+	Reported         bool
+}
+
+// DailyLLMTokenUsage is an aggregate row for a UTC day, guild, feature,
+// provider and model. GuildID 0 represents the all-guilds aggregate.
+type DailyLLMTokenUsage struct {
+	DayUTC           string
+	GuildID          int64
+	Feature          string
+	Provider         string
+	Model            string
+	Requests         int64
+	ReportedRequests int64
+	PromptTokens     int64
+	CompletionTokens int64
+	TotalTokens      int64
+}
 
 // GuildProfilerUsageScope builds the per-guild profiler usage scope stored in
 // llm_daily_usage (for example "guild:123:profiler").
 func GuildProfilerUsageScope(guildID int64) string {
 	return fmt.Sprintf("guild:%d:profiler", guildID)
+}
+
+// GuildRelevanceJudgeUsageScope builds the per-guild judge usage scope stored
+// in llm_daily_usage (for example "guild:123:relevance_judge").
+func GuildRelevanceJudgeUsageScope(guildID int64) string {
+	return fmt.Sprintf("guild:%d:relevance_judge", guildID)
 }
 
 // TermScore is one normalized keyword's relevance evaluation, shared by the
@@ -663,6 +696,116 @@ func (s *Store) GetDailyUsage(ctx context.Context, dayUTC, scope string) (int64,
 		return 0, fmt.Errorf("get daily usage: %w", err)
 	}
 	return count, nil
+}
+
+// RecordDailyLLMTokenUsage atomically updates global and per-guild token
+// aggregates for one successful completion.
+func (s *Store) RecordDailyLLMTokenUsage(
+	ctx context.Context,
+	dayUTC string,
+	guildID int64,
+	feature, provider, model string,
+	usage LLMTokenUsage,
+) error {
+	if err := validateUsageDay(dayUTC); err != nil {
+		return fmt.Errorf("record daily LLM token usage: %w", err)
+	}
+	if guildID <= 0 {
+		return errors.New("record daily LLM token usage: guild ID must be positive")
+	}
+	if feature != LLMUsageFeatureKeywordProfiler && feature != LLMUsageFeatureRelevanceJudge {
+		return fmt.Errorf("record daily LLM token usage: invalid feature %q", feature)
+	}
+	if usage.PromptTokens < 0 || usage.CompletionTokens < 0 || usage.TotalTokens < 0 {
+		return errors.New("record daily LLM token usage: token counts cannot be negative")
+	}
+	if !usage.Reported &&
+		(usage.PromptTokens != 0 || usage.CompletionTokens != 0 || usage.TotalTokens != 0) {
+		return errors.New("record daily LLM token usage: unreported usage cannot include token counts")
+	}
+	provider = strings.TrimSpace(provider)
+	model = strings.TrimSpace(model)
+	if provider == "" {
+		provider = "unknown"
+	}
+	if model == "" {
+		model = "unknown"
+	}
+
+	reported := 0
+	if usage.Reported {
+		reported = 1
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("record daily LLM token usage: %w", err)
+	}
+	defer tx.Rollback()
+
+	for _, aggregateGuildID := range []int64{0, guildID} {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO llm_daily_token_usage (
+				day_utc, guild_id, feature, provider, model, requests,
+				reported_requests, prompt_tokens, completion_tokens, total_tokens
+			) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+			ON CONFLICT (day_utc, guild_id, feature, provider, model) DO UPDATE SET
+				requests = requests + 1,
+				reported_requests = reported_requests + excluded.reported_requests,
+				prompt_tokens = prompt_tokens + excluded.prompt_tokens,
+				completion_tokens = completion_tokens + excluded.completion_tokens,
+				total_tokens = total_tokens + excluded.total_tokens`,
+			dayUTC, aggregateGuildID, feature, provider, model, reported,
+			usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens,
+		); err != nil {
+			return fmt.Errorf("record daily LLM token usage: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit daily LLM token usage: %w", err)
+	}
+	return nil
+}
+
+// ListDailyLLMTokenUsage returns the token aggregates for one UTC day.
+// Set guildID to 0 to read the all-guilds totals.
+func (s *Store) ListDailyLLMTokenUsage(
+	ctx context.Context,
+	dayUTC string,
+	guildID int64,
+) ([]DailyLLMTokenUsage, error) {
+	if err := validateUsageDay(dayUTC); err != nil {
+		return nil, fmt.Errorf("list daily LLM token usage: %w", err)
+	}
+	if guildID < 0 {
+		return nil, errors.New("list daily LLM token usage: guild ID cannot be negative")
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT day_utc, guild_id, feature, provider, model, requests,
+		       reported_requests, prompt_tokens, completion_tokens, total_tokens
+		FROM llm_daily_token_usage
+		WHERE day_utc = ? AND guild_id = ?
+		ORDER BY feature, provider, model`, dayUTC, guildID)
+	if err != nil {
+		return nil, fmt.Errorf("list daily LLM token usage: %w", err)
+	}
+	defer rows.Close()
+
+	var usage []DailyLLMTokenUsage
+	for rows.Next() {
+		var entry DailyLLMTokenUsage
+		if err := rows.Scan(
+			&entry.DayUTC, &entry.GuildID, &entry.Feature, &entry.Provider, &entry.Model,
+			&entry.Requests, &entry.ReportedRequests, &entry.PromptTokens,
+			&entry.CompletionTokens, &entry.TotalTokens,
+		); err != nil {
+			return nil, fmt.Errorf("scan daily LLM token usage: %w", err)
+		}
+		usage = append(usage, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read daily LLM token usage: %w", err)
+	}
+	return usage, nil
 }
 
 // GetRelevanceCache returns the cached gray-zone verdict for one

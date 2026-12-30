@@ -47,12 +47,19 @@ type geminiGenerateRequest struct {
 	GenerationConfig  *geminiGenerationConfig `json:"generationConfig,omitempty"`
 }
 
+type geminiUsageMetadata struct {
+	PromptTokenCount     int64 `json:"promptTokenCount"`
+	CandidatesTokenCount int64 `json:"candidatesTokenCount"`
+	TotalTokenCount      int64 `json:"totalTokenCount"`
+}
+
 type geminiGenerateResponse struct {
 	Candidates []struct {
 		Content struct {
 			Parts []geminiPart `json:"parts"`
 		} `json:"content"`
 	} `json:"candidates"`
+	UsageMetadata *geminiUsageMetadata `json:"usageMetadata"`
 }
 
 // Complete sends one generateContent request and concatenates the candidate parts.
@@ -114,10 +121,26 @@ func (p *geminiProvider) Complete(ctx context.Context, req Request) (Response, e
 	if strings.TrimSpace(text.String()) == "" {
 		return Response{}, p.failure(raw.status, string(raw.body), invalidResponseCause(nil), 0)
 	}
+	usage := TokenUsage{}
+	if metadata := parsed.UsageMetadata; metadata != nil &&
+		metadata.PromptTokenCount >= 0 && metadata.CandidatesTokenCount >= 0 &&
+		metadata.TotalTokenCount >= 0 {
+		total := metadata.TotalTokenCount
+		if total == 0 {
+			total = metadata.PromptTokenCount + metadata.CandidatesTokenCount
+		}
+		usage = TokenUsage{
+			PromptTokens:     metadata.PromptTokenCount,
+			CompletionTokens: metadata.CandidatesTokenCount,
+			TotalTokens:      total,
+			Reported:         true,
+		}
+	}
 	return Response{
 		Text:     text.String(),
 		Provider: p.config.ID,
 		Model:    p.config.Model,
+		Usage:    usage,
 	}, nil
 }
 

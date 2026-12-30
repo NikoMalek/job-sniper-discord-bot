@@ -51,6 +51,7 @@ type fakeStore struct {
 	terms      map[string]store.TermScore
 	guildTerms map[int64]map[string]store.TermScore
 	usage      map[string]int64
+	tokenUsage []store.DailyLLMTokenUsage
 }
 
 func newFakeStore(clock *fakeClock) *fakeStore {
@@ -113,6 +114,12 @@ func (s *fakeStore) usageCount(day, scope string) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.usage[day+"|"+scope]
+}
+
+func (s *fakeStore) tokenUsageRecords() []store.DailyLLMTokenUsage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]store.DailyLLMTokenUsage(nil), s.tokenUsage...)
 }
 
 func (s *fakeStore) GetMonitorConfigs(ctx context.Context) ([]store.GuildMonitorConfig, error) {
@@ -372,6 +379,37 @@ func (s *fakeStore) IncrementDailyUsage(
 	return s.usage[key], nil
 }
 
+func (s *fakeStore) RecordDailyLLMTokenUsage(
+	ctx context.Context,
+	dayUTC string,
+	guildID int64,
+	feature, provider, model string,
+	usage store.LLMTokenUsage,
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	reported := int64(0)
+	if usage.Reported {
+		reported = 1
+	}
+	s.tokenUsage = append(s.tokenUsage, store.DailyLLMTokenUsage{
+		DayUTC:           dayUTC,
+		GuildID:          guildID,
+		Feature:          feature,
+		Provider:         provider,
+		Model:            model,
+		Requests:         1,
+		ReportedRequests: reported,
+		PromptTokens:     usage.PromptTokens,
+		CompletionTokens: usage.CompletionTokens,
+		TotalTokens:      usage.TotalTokens,
+	})
+	return nil
+}
+
 type fakeLLM struct {
 	mu      sync.Mutex
 	enabled bool
@@ -410,7 +448,12 @@ func (f *fakeLLM) Complete(ctx context.Context, req llm.Request) (llm.Response, 
 		Summary: "Perfil LLM para " + strings.Join(payload.Keywords, ", "),
 		Terms:   terms,
 	})
-	return llm.Response{Text: string(body), Provider: "fake", Model: "fake-model"}, nil
+	return llm.Response{
+		Text:     string(body),
+		Provider: "fake",
+		Model:    "fake-model",
+		Usage:    llm.TokenUsage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15, Reported: true},
+	}, nil
 }
 
 func (f *fakeLLM) callCount() int {
@@ -477,19 +520,28 @@ func TestComputeKeywordsHashNormalizesSortsAndDeduplicates(t *testing.T) {
 }
 
 func TestHeuristicTermScoreAndSummary(t *testing.T) {
+	titleOnly := map[string]struct{}{
+		"it": {}, "ti": {}, "qa": {}, "go": {}, "ia": {},
+	}
+	contextRequired := map[string]struct{}{
+		"desarrollo": {},
+	}
+	normal := map[string]struct{}{
+		"backend": {},
+	}
 	cases := []struct {
 		term       string
 		wantWeight string
 		wantPolicy string
 	}{
 		{term: "backend", wantWeight: store.TermWeightMedium, wantPolicy: store.TermPolicyNormal},
-		{term: "IT", wantWeight: store.TermWeightLow, wantPolicy: store.TermPolicyContextRequired},
-		{term: "qa", wantWeight: store.TermWeightLow, wantPolicy: store.TermPolicyContextRequired},
+		{term: "IT", wantWeight: store.TermWeightLow, wantPolicy: store.TermPolicyTitleOnly},
+		{term: "qa", wantWeight: store.TermWeightLow, wantPolicy: store.TermPolicyTitleOnly},
 		{term: "desarrollo", wantWeight: store.TermWeightLow, wantPolicy: store.TermPolicyContextRequired},
 		{term: "ingeniero backend", wantWeight: store.TermWeightHigh, wantPolicy: store.TermPolicyNormal},
 	}
 	for _, testCase := range cases {
-		score := HeuristicTermScore(testCase.term)
+		score := HeuristicTermScore(testCase.term, titleOnly, contextRequired, normal)
 		if score.Weight != testCase.wantWeight || score.Policy != testCase.wantPolicy {
 			t.Errorf("HeuristicTermScore(%q) = %s/%s, want %s/%s",
 				testCase.term, score.Weight, score.Policy, testCase.wantWeight, testCase.wantPolicy)
@@ -521,7 +573,7 @@ func TestMarkDirtyDebouncesRapidEdits(t *testing.T) {
 	clock := newFakeClock(start)
 	st := newFakeStore(clock)
 	client := newFakeLLM(nil)
-	p := NewKeywordProfiler(st, client, Config{Clock: clock, Debounce: 90 * time.Second})
+	p := NewKeywordProfiler(st, client, Config{Clock: clock, Debounce: 90 * time.Second}, nil, nil, nil)
 
 	markDirty(t, p, st, 1, "backend")
 	profile, ok := st.getProfile(1)
@@ -569,6 +621,11 @@ func TestMarkDirtyDebouncesRapidEdits(t *testing.T) {
 	if profile.Status != store.ProfileStatusLLMReady {
 		t.Fatalf("profile status = %q, want llm_ready", profile.Status)
 	}
+	usage := st.tokenUsageRecords()
+	if len(usage) != 1 || usage[0].GuildID != 1 ||
+		usage[0].Feature != store.LLMUsageFeatureKeywordProfiler {
+		t.Fatalf("token usage records = %+v, want one per-guild profiler record", usage)
+	}
 	if !profile.RecomputeAfter.IsZero() {
 		t.Fatalf("llm_ready profile recompute_after = %v, want zero", profile.RecomputeAfter)
 	}
@@ -589,7 +646,7 @@ func TestMarkDirtyAppliesGlobalCacheAndHeuristicImmediately(t *testing.T) {
 		UpdatedAt:      start,
 	})
 	client := newFakeLLM(nil)
-	p := NewKeywordProfiler(st, client, Config{Clock: clock})
+	p := NewKeywordProfiler(st, client, Config{Clock: clock}, nil, nil, nil)
 
 	markDirty(t, p, st, 10, "backend", "cloud")
 	terms := st.getGuildTerms(10)
@@ -626,7 +683,7 @@ func TestProcessPendingCachesByKeywordsHashAndProfileVersion(t *testing.T) {
 	p := NewKeywordProfiler(st, client, Config{
 		Clock:    clock,
 		Debounce: 10 * time.Second,
-	})
+	}, nil, nil, nil)
 
 	markDirty(t, p, st, 1, "backend", "cloud")
 	clock.Advance(11 * time.Second)
@@ -661,7 +718,7 @@ func TestProcessPendingCachesByKeywordsHashAndProfileVersion(t *testing.T) {
 		Clock:          clock,
 		Debounce:       10 * time.Second,
 		ProfileVersion: 2,
-	})
+	}, nil, nil, nil)
 	markDirty(t, pNewVersion, st, 1, "backend", "cloud")
 	profile, _ = st.getProfile(1)
 	if profile.Status != store.ProfileStatusPending {
@@ -701,7 +758,7 @@ func TestGlobalTermCacheAvoidsReevaluatingTermInSecondGuild(t *testing.T) {
 	p := NewKeywordProfiler(st, client, Config{
 		Clock:    clock,
 		Debounce: 10 * time.Second,
-	})
+	}, nil, nil, nil)
 
 	markDirty(t, p, st, 1, "backend")
 	clock.Advance(11 * time.Second)
@@ -756,7 +813,7 @@ func TestGuildHourlyLimitUsesHeuristicAndRetriesAfterWindow(t *testing.T) {
 		Debounce:         10 * time.Second,
 		GuildHourlyLimit: 2,
 		DailyBudget:      10,
-	})
+	}, nil, nil, nil)
 
 	firstCallAt := start.Add(11 * time.Second)
 	for index := 1; index <= 2; index++ {
@@ -813,7 +870,7 @@ func TestDailyBudgetExhaustedDefersToNextUTCMidnightAndRetries(t *testing.T) {
 		Clock:       clock,
 		Debounce:    10 * time.Second,
 		DailyBudget: 1,
-	})
+	}, nil, nil, nil)
 
 	markDirty(t, p, st, 1, "backend")
 	markDirty(t, p, st, 2, "cloud")
@@ -885,7 +942,7 @@ func TestProviderDailyQuotaExhaustedDefersPendingAndRetriesNextDay(t *testing.T)
 	p := NewKeywordProfiler(st, client, Config{
 		Clock:    clock,
 		Debounce: 10 * time.Second,
-	})
+	}, nil, nil, nil)
 
 	markDirty(t, p, st, 5, "backend")
 	clock.Advance(11 * time.Second)
@@ -929,7 +986,7 @@ func TestNoLLMOrInvalidJSONFallsBackToHeuristic(t *testing.T) {
 		st := newFakeStore(clock)
 		client := newFakeLLM(nil)
 		client.enabled = false
-		p := NewKeywordProfiler(st, client, Config{Clock: clock, Debounce: 10 * time.Second})
+		p := NewKeywordProfiler(st, client, Config{Clock: clock, Debounce: 10 * time.Second}, nil, nil, nil)
 
 		markDirty(t, p, st, 1, "backend", "cloud")
 		clock.Advance(11 * time.Second)
@@ -954,7 +1011,7 @@ func TestNoLLMOrInvalidJSONFallsBackToHeuristic(t *testing.T) {
 	t.Run("nil client", func(t *testing.T) {
 		clock := newFakeClock(start)
 		st := newFakeStore(clock)
-		p := NewKeywordProfiler(st, nil, Config{Clock: clock, Debounce: 10 * time.Second})
+		p := NewKeywordProfiler(st, nil, Config{Clock: clock, Debounce: 10 * time.Second}, nil, nil, nil)
 		markDirty(t, p, st, 1, "backend")
 		clock.Advance(11 * time.Second)
 		processed, err := p.ProcessPending(ctx, 5)
@@ -973,7 +1030,7 @@ func TestNoLLMOrInvalidJSONFallsBackToHeuristic(t *testing.T) {
 		client := newFakeLLM(func(req llm.Request, callIndex int) (llm.Response, error) {
 			return llm.Response{Text: "esto no es un json", Provider: "fake"}, nil
 		})
-		p := NewKeywordProfiler(st, client, Config{Clock: clock, Debounce: 10 * time.Second})
+		p := NewKeywordProfiler(st, client, Config{Clock: clock, Debounce: 10 * time.Second}, nil, nil, nil)
 
 		markDirty(t, p, st, 2, "backend", "cloud")
 		clock.Advance(11 * time.Second)
@@ -1015,7 +1072,7 @@ func TestNoLLMOrInvalidJSONFallsBackToHeuristic(t *testing.T) {
 				"cloud":   {Weight: "HIGH", Policy: "title_only", Reason: longReason},
 			}), nil
 		})
-		p := NewKeywordProfiler(st, client, Config{Clock: clock, Debounce: 10 * time.Second})
+		p := NewKeywordProfiler(st, client, Config{Clock: clock, Debounce: 10 * time.Second}, nil, nil, nil)
 
 		markDirty(t, p, st, 3, "backend", "cloud")
 		clock.Advance(11 * time.Second)
@@ -1055,7 +1112,7 @@ func TestNoLLMOrInvalidJSONFallsBackToHeuristic(t *testing.T) {
 			}
 			return makeLLMResponse(t, "Resumen recuperado", terms), nil
 		})
-		p := NewKeywordProfiler(st, client, Config{Clock: clock, Debounce: 10 * time.Second})
+		p := NewKeywordProfiler(st, client, Config{Clock: clock, Debounce: 10 * time.Second}, nil, nil, nil)
 
 		markDirty(t, p, st, 4, "backend")
 		clock.Advance(11 * time.Second)
@@ -1124,7 +1181,7 @@ func TestEnqueueMissingGuildsStaggersBackfill(t *testing.T) {
 		Clock:       clock,
 		Debounce:    90 * time.Second,
 		DailyBudget: 20,
-	})
+	}, nil, nil, nil)
 
 	queued, err := p.EnqueueMissingGuilds(ctx)
 	if err != nil {
@@ -1206,7 +1263,7 @@ func TestBuildRulesPrecedenceGuildOverrideGlobalCacheHeuristic(t *testing.T) {
 		UpdatedAt:      start,
 	})
 
-	p := NewKeywordProfiler(st, nil, Config{Clock: clock})
+	p := NewKeywordProfiler(st, nil, Config{Clock: clock}, nil, nil, nil)
 	rules, summary := p.BuildRules(ctx, 9, []string{"backend", "cloud", "desarrollo"})
 	if len(rules) != 3 {
 		t.Fatalf("BuildRules() returned %d rules, want 3", len(rules))
@@ -1231,7 +1288,7 @@ func TestProfileViewReturnsHeuristicRulesWithoutProfile(t *testing.T) {
 	clock := newFakeClock(time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC))
 	st := newFakeStore(clock)
 	st.setConfig(7, "backend", "it")
-	p := NewKeywordProfiler(st, nil, Config{Clock: clock})
+	p := NewKeywordProfiler(st, nil, Config{Clock: clock}, nil, nil, nil)
 
 	view, err := p.ProfileView(ctx, 7, []string{"backend", "it"})
 	if err != nil {
@@ -1261,7 +1318,7 @@ func TestProfileViewReportsPendingAfterMarkDirty(t *testing.T) {
 	clock := newFakeClock(time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC))
 	st := newFakeStore(clock)
 	st.setConfig(7, "backend")
-	p := NewKeywordProfiler(st, nil, Config{Clock: clock})
+	p := NewKeywordProfiler(st, nil, Config{Clock: clock}, nil, nil, nil)
 
 	if err := p.MarkDirty(ctx, 7, []string{"backend"}); err != nil {
 		t.Fatalf("MarkDirty() unexpected error: %v", err)
@@ -1286,7 +1343,7 @@ func TestProfileViewShowsSummaryWhenHeuristicProfileSettles(t *testing.T) {
 	clock := newFakeClock(time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC))
 	st := newFakeStore(clock)
 	st.setConfig(7, "backend")
-	p := NewKeywordProfiler(st, nil, Config{Clock: clock})
+	p := NewKeywordProfiler(st, nil, Config{Clock: clock}, nil, nil, nil)
 
 	queued, err := p.EnqueueMissingGuilds(ctx)
 	if err != nil || queued != 1 {
@@ -1314,7 +1371,7 @@ func TestProfileViewIgnoresProfileForDifferentKeywords(t *testing.T) {
 	clock := newFakeClock(time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC))
 	st := newFakeStore(clock)
 	st.setConfig(7, "backend")
-	p := NewKeywordProfiler(st, nil, Config{Clock: clock})
+	p := NewKeywordProfiler(st, nil, Config{Clock: clock}, nil, nil, nil)
 
 	if _, err := p.EnqueueMissingGuilds(ctx); err != nil {
 		t.Fatalf("EnqueueMissingGuilds() unexpected error: %v", err)
@@ -1344,7 +1401,7 @@ func TestConcurrentMarkDirtyAndProcessPendingPreservesDebounce(t *testing.T) {
 	clock := newFakeClock(start)
 	st := newFakeStore(clock)
 	client := newFakeLLM(nil)
-	p := NewKeywordProfiler(st, client, Config{Clock: clock, Debounce: 10 * time.Second})
+	p := NewKeywordProfiler(st, client, Config{Clock: clock, Debounce: 10 * time.Second}, nil, nil, nil)
 
 	const guild = int64(1)
 	const rounds = 15

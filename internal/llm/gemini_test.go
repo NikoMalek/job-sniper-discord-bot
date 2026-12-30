@@ -19,7 +19,7 @@ func TestGeminiRequestShape(t *testing.T) {
 		if r.Method != http.MethodPost {
 			t.Errorf("method = %s, want POST", r.Method)
 		}
-		if r.URL.Path != "/v1beta/models/gemini-2.5-flash:generateContent" {
+		if r.URL.Path != "/v1beta/models/gemini-1.5-pro:generateContent" {
 			t.Errorf("path = %s", r.URL.Path)
 		}
 		// The key must travel in the header, never in the query string.
@@ -41,7 +41,7 @@ func TestGeminiRequestShape(t *testing.T) {
 	defer server.Close()
 
 	provider := newGeminiProvider(
-		testProvider("GEMINI", KindGemini, server.URL, "gemini-2.5-flash", apiKey, true),
+		testProvider("GEMINI", KindGemini, server.URL, "gemini-1.5-pro", apiKey, true),
 		server.Client(), defaultMaxBodyBytes,
 	)
 	response, err := provider.Complete(context.Background(), Request{
@@ -57,7 +57,7 @@ func TestGeminiRequestShape(t *testing.T) {
 	if response.Text != "gemini dice hola" {
 		t.Errorf("Text = %q", response.Text)
 	}
-	if response.Provider != "GEMINI" || response.Model != "gemini-2.5-flash" {
+	if response.Provider != "GEMINI" || response.Model != "gemini-1.5-pro" {
 		t.Errorf("Response = %+v", response)
 	}
 
@@ -100,6 +100,29 @@ func TestGeminiConcatenatesParts(t *testing.T) {
 	}
 	if response.Text != "parte1 parte2" {
 		t.Errorf("Text = %q, want concatenated parts", response.Text)
+	}
+	if response.Usage.Reported {
+		t.Errorf("Usage = %+v, want unreported when provider omits token metadata", response.Usage)
+	}
+}
+
+func TestGeminiParsesReportedTokenUsage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"candidates":[{"content":{"parts":[{"text":"ok"}]}}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":4,"totalTokenCount":12}}`)
+	}))
+	defer server.Close()
+
+	provider := newGeminiProvider(
+		testProvider("GEMINI", KindGemini, server.URL, "model", "", false),
+		server.Client(), defaultMaxBodyBytes,
+	)
+	response, err := provider.Complete(context.Background(), Request{UserPrompt: "hola"})
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	want := (TokenUsage{PromptTokens: 8, CompletionTokens: 4, TotalTokens: 12, Reported: true})
+	if response.Usage != want {
+		t.Fatalf("Usage = %+v, want %+v", response.Usage, want)
 	}
 }
 

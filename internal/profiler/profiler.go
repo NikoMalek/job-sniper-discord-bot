@@ -61,6 +61,10 @@ type Store interface {
 
 	GetDailyUsage(ctx context.Context, dayUTC, scope string) (int64, error)
 	IncrementDailyUsage(ctx context.Context, dayUTC, scope string, delta int) (int64, error)
+	RecordDailyLLMTokenUsage(
+		ctx context.Context, dayUTC string, guildID int64, feature, provider, model string,
+		usage store.LLMTokenUsage,
+	) error
 }
 
 // Config configures a KeywordProfiler. Zero values receive defaults.
@@ -87,6 +91,10 @@ type KeywordProfiler struct {
 	llm   llm.Client
 	cfg   Config
 
+	titleOnly       map[string]struct{}
+	contextRequired map[string]struct{}
+	normal          map[string]struct{}
+
 	processMu sync.Mutex
 
 	mu         sync.Mutex
@@ -97,14 +105,18 @@ type KeywordProfiler struct {
 var _ Clock = SystemClock{}
 
 // NewKeywordProfiler builds a profiler. A nil llm client is valid and leaves
-// the profiler in clean heuristic mode.
-func NewKeywordProfiler(st Store, client llm.Client, cfg Config) *KeywordProfiler {
+// the profiler in clean heuristic mode. titleOnly, contextRequired and normal
+// are the editable policy lists loaded from internal/data/keyword_policies.json.
+func NewKeywordProfiler(st Store, client llm.Client, cfg Config, titleOnly, contextRequired, normal map[string]struct{}) *KeywordProfiler {
 	cfg = normalizeConfig(cfg)
 	return &KeywordProfiler{
-		store:      st,
-		llm:        client,
-		cfg:        cfg,
-		guildCalls: make(map[int64][]time.Time),
+		store:           st,
+		llm:             client,
+		cfg:             cfg,
+		titleOnly:       titleOnly,
+		contextRequired: contextRequired,
+		normal:          normal,
+		guildCalls:      make(map[int64][]time.Time),
 	}
 }
 
@@ -156,7 +168,9 @@ Devuelve SOLO un objeto JSON válido con esta forma:
 {"summary":"resumen breve del perfil del servidor (máx. 400 caracteres)","terms":{"<termino>":{"weight":"low|medium|high","policy":"normal|context_required|title_only","reason":"motivo breve"}}}
 Reglas:
 - "high": frase específica o rol técnico claro; "medium": término estándar; "low": término genérico, ambiguo o muy corto.
-- "title_only": solo tiene sentido en el título; "context_required": requiere corroboración/contexto; "normal": puede evaluarse en título o descripción.
+- "title_only": solo tiene sentido en el título; úsalo para siglas ultra cortas y ambiguas (ej. "it", "ti", "qa", "go") que en descripción generan falsos positivos.
+- "context_required": requiere corroboración/contexto; úsalo para términos genéricos de una sola palabra muy amplios (ej. "desarrollo", "soporte", "datos", "redes", "operaciones").
+- "normal": puede evaluarse en título o descripción; úsalo para términos de rol técnico específicos (ej. "desarrollador", "developer", "ingeniero de software", "devops", "backend", "frontend").
 - Evalúa principalmente "new_terms" y añade solo ajustes contextuales necesarios en "terms".
 - Responde en español y no incluyas texto fuera del JSON.`
 
@@ -486,6 +500,24 @@ func (p *KeywordProfiler) processProfile(
 	// diario y la cuota de servidor: los fallos transitorios no deben consumir
 	// cuota ni deferrar servidores hasta el próximo UTC.
 	p.recordGuildCall(profile.GuildID, now)
+	if err := p.store.RecordDailyLLMTokenUsage(
+		ctx, day, profile.GuildID, store.LLMUsageFeatureKeywordProfiler,
+		response.Provider, response.Model,
+		store.LLMTokenUsage{
+			PromptTokens:     response.Usage.PromptTokens,
+			CompletionTokens: response.Usage.CompletionTokens,
+			TotalTokens:      response.Usage.TotalTokens,
+			Reported:         response.Usage.Reported,
+		},
+	); err != nil {
+		p.cfg.Logger.Warn(
+			"keyword profiler token usage could not be recorded",
+			"guild_id", profile.GuildID,
+			"provider", response.Provider,
+			"model", response.Model,
+			"error", err,
+		)
+	}
 	if _, err := p.store.IncrementDailyUsage(ctx, day, store.UsageScopeKeywordProfiler, 1); err != nil {
 		return false, fmt.Errorf("process keyword profile guild %d: daily usage: %w", profile.GuildID, err)
 	}
@@ -538,7 +570,7 @@ func (p *KeywordProfiler) processProfile(
 	for _, term := range canonical {
 		score, ok := finalMap[term]
 		if !ok || !validWeight(score.Weight) || !validPolicy(score.Policy) {
-			score = HeuristicTermScore(term)
+			score = HeuristicTermScore(term, p.titleOnly, p.contextRequired, p.normal)
 			score.ProfileVersion = p.cfg.ProfileVersion
 			score.UpdatedAt = now
 		}
@@ -701,7 +733,7 @@ func (p *KeywordProfiler) BuildRules(
 			score, ok = globalMap[term.norm]
 		}
 		if !ok || !validWeight(score.Weight) || !validPolicy(score.Policy) {
-			score = HeuristicTermScore(term.norm)
+			score = HeuristicTermScore(term.norm, p.titleOnly, p.contextRequired, p.normal)
 		}
 		keyword := term.raw
 		if keyword == "" {
@@ -756,7 +788,7 @@ func (p *KeywordProfiler) baseTermScores(
 			result = append(result, score)
 			continue
 		}
-		score := HeuristicTermScore(term)
+		score := HeuristicTermScore(term, p.titleOnly, p.contextRequired, p.normal)
 		score.ProfileVersion = p.cfg.ProfileVersion
 		score.UpdatedAt = now
 		if err := p.store.PutTermScore(ctx, score); err != nil {

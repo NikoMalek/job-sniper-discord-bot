@@ -39,6 +39,15 @@ type Response struct {
 	Text     string
 	Provider string
 	Model    string
+	Usage    TokenUsage
+}
+
+// TokenUsage contains token counts reported by the provider, when available.
+type TokenUsage struct {
+	PromptTokens     int64
+	CompletionTokens int64
+	TotalTokens      int64
+	Reported         bool
 }
 
 // Client is the minimal interface consumers (profiler, judge, bot) depend on.

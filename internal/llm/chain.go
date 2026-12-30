@@ -211,7 +211,21 @@ func (c *ChainClient) Complete(ctx context.Context, req Request) (Response, erro
 		}
 
 		attempts++
-		response, err := prov.Complete(ctx, req)
+		// Cada proveedor recibe su propio contexto con timeout fresco para que
+		// el fallover funcione aunque un proveedor anterior agote el deadline.
+		callCtx, cancel := context.WithTimeout(context.Background(), defaultRequestTimeout)
+		defer cancel()
+
+		// Propagar cancelación del padre (apagado del bot) al intento actual
+		go func() {
+			select {
+			case <-ctx.Done():
+				cancel()
+			case <-callCtx.Done():
+			}
+		}()
+
+		response, err := prov.Complete(callCtx, req)
 		if err == nil {
 			c.noteSuccess(prov.ID())
 			return response, nil
@@ -229,9 +243,14 @@ func (c *ChainClient) Complete(ctx context.Context, req Request) (Response, erro
 			lastErr = err
 			continue
 		}
-		// Context cancellation/deadline or another non-provider error: stop
-		// immediately without touching the breaker.
-		return Response{}, err
+		// Context cancellation means the bot is shutting down: stop immediately.
+		if errors.Is(err, context.Canceled) {
+			return Response{}, err
+		}
+		// Deadline exceeded (timeout) or other non-provider errors: try the
+		// next provider in the chain instead of giving up entirely.
+		lastErr = err
+		continue
 	}
 
 	switch {

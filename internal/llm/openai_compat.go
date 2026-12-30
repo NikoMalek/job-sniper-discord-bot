@@ -33,12 +33,23 @@ type openAIResponseType struct {
 	Type string `json:"type"`
 }
 
+type openAIChatTemplateKwargs struct {
+	EnableThinking bool `json:"enable_thinking"`
+}
+
 type openAIChatRequest struct {
-	Model          string              `json:"model"`
-	Messages       []openAIChatMessage `json:"messages"`
-	MaxTokens      int                 `json:"max_tokens,omitempty"`
-	Temperature    *float64            `json:"temperature,omitempty"`
-	ResponseFormat *openAIResponseType `json:"response_format,omitempty"`
+	Model              string                    `json:"model"`
+	Messages           []openAIChatMessage       `json:"messages"`
+	MaxTokens          int                       `json:"max_tokens,omitempty"`
+	Temperature        *float64                  `json:"temperature,omitempty"`
+	ResponseFormat     *openAIResponseType       `json:"response_format,omitempty"`
+	ChatTemplateKwargs *openAIChatTemplateKwargs `json:"chat_template_kwargs,omitempty"`
+}
+
+type openAIUsage struct {
+	PromptTokens     int64 `json:"prompt_tokens"`
+	CompletionTokens int64 `json:"completion_tokens"`
+	TotalTokens      int64 `json:"total_tokens"`
 }
 
 type openAIChatResponse struct {
@@ -47,6 +58,7 @@ type openAIChatResponse struct {
 			Content string `json:"content"`
 		} `json:"message"`
 	} `json:"choices"`
+	Usage *openAIUsage `json:"usage"`
 }
 
 // Complete sends one chat completion request and extracts the first choice.
@@ -68,6 +80,11 @@ func (p *openAICompatProvider) Complete(ctx context.Context, req Request) (Respo
 	}
 	if req.JSONMode {
 		payload.ResponseFormat = &openAIResponseType{Type: "json_object"}
+	}
+	if p.config.Thinking != nil {
+		payload.ChatTemplateKwargs = &openAIChatTemplateKwargs{
+			EnableThinking: *p.config.Thinking,
+		}
 	}
 
 	body, err := json.Marshal(payload)
@@ -101,7 +118,24 @@ func (p *openAICompatProvider) Complete(ctx context.Context, req Request) (Respo
 		Text:     parsed.Choices[0].Message.Content,
 		Provider: p.config.ID,
 		Model:    p.config.Model,
+		Usage:    normalizeTokenUsage(parsed.Usage),
 	}, nil
+}
+
+func normalizeTokenUsage(usage *openAIUsage) TokenUsage {
+	if usage == nil || usage.PromptTokens < 0 || usage.CompletionTokens < 0 || usage.TotalTokens < 0 {
+		return TokenUsage{}
+	}
+	total := usage.TotalTokens
+	if total == 0 {
+		total = usage.PromptTokens + usage.CompletionTokens
+	}
+	return TokenUsage{
+		PromptTokens:     usage.PromptTokens,
+		CompletionTokens: usage.CompletionTokens,
+		TotalTokens:      total,
+		Reported:         true,
+	}
 }
 
 func (p *openAICompatProvider) failure(status int, body string, cause error, retryAfter time.Duration) error {

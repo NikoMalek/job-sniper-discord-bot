@@ -1,0 +1,39 @@
+{
+  "title_only_terms": [
+    "it",
+    "ti",
+    "qa",
+    "go",
+    "ia"
+  ],
+  "context_required_terms": [
+    "desarrollo",
+    "soporte",
+    "calidad",
+    "seguridad",
+    "sistemas",
+    "redes",
+    "tecnologia",
+    "operaciones",
+    "infraestructura",
+    "procesos",
+    "gestion",
+    "proyectos",
+    "digital",
+    "innovacion",
+    "analista",
+    "ingeniero",
+    "ingeniera",
+    "consultor",
+    "coordinador",
+    "supervisor",
+    "asistente",
+    "jefe",
+    "tecnico",
+    "operario",
+    "auxiliar",
+    "encargado",
+    "desarrollador"
+  ],
+  "normal_terms": []
+}

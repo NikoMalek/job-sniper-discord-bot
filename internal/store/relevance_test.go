@@ -540,6 +540,71 @@ func TestDailyUsageCounters(t *testing.T) {
 	}
 }
 
+func TestDailyLLMTokenUsageAggregatesGlobalAndGuild(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+
+	usage := LLMTokenUsage{
+		PromptTokens:     100,
+		CompletionTokens: 25,
+		TotalTokens:      125,
+		Reported:         true,
+	}
+	for _, guildID := range []int64{42, 42, 84} {
+		if err := st.RecordDailyLLMTokenUsage(
+			ctx, "2026-12-26", guildID, LLMUsageFeatureRelevanceJudge,
+			"CLAUDE", "claude-3-5-sonnet", usage,
+		); err != nil {
+			t.Fatalf("RecordDailyLLMTokenUsage(guild %d): %v", guildID, err)
+		}
+	}
+	if err := st.RecordDailyLLMTokenUsage(
+		ctx, "2026-12-26", 42, LLMUsageFeatureKeywordProfiler,
+		"GEMINI", "gemini-1.5-pro", LLMTokenUsage{},
+	); err != nil {
+		t.Fatalf("RecordDailyLLMTokenUsage(unreported): %v", err)
+	}
+
+	global, err := st.ListDailyLLMTokenUsage(ctx, "2026-12-26", 0)
+	if err != nil {
+		t.Fatalf("ListDailyLLMTokenUsage(global): %v", err)
+	}
+	if len(global) != 2 {
+		t.Fatalf("global entries = %d, want 2", len(global))
+	}
+	if global[0].Feature != LLMUsageFeatureKeywordProfiler ||
+		global[0].Requests != 1 || global[0].ReportedRequests != 0 ||
+		global[0].TotalTokens != 0 {
+		t.Errorf("unreported global usage = %+v", global[0])
+	}
+	judgeGlobal := global[1]
+	if judgeGlobal.Feature != LLMUsageFeatureRelevanceJudge ||
+		judgeGlobal.GuildID != 0 || judgeGlobal.Requests != 3 ||
+		judgeGlobal.ReportedRequests != 3 || judgeGlobal.PromptTokens != 300 ||
+		judgeGlobal.CompletionTokens != 75 || judgeGlobal.TotalTokens != 375 {
+		t.Errorf("reported global usage = %+v", judgeGlobal)
+	}
+
+	guild, err := st.ListDailyLLMTokenUsage(ctx, "2026-12-26", 42)
+	if err != nil {
+		t.Fatalf("ListDailyLLMTokenUsage(guild): %v", err)
+	}
+	if len(guild) != 2 {
+		t.Fatalf("guild entries = %d, want 2", len(guild))
+	}
+	if guild[1].GuildID != 42 || guild[1].Requests != 2 ||
+		guild[1].PromptTokens != 200 || guild[1].TotalTokens != 250 {
+		t.Errorf("guild reported usage = %+v", guild[1])
+	}
+	nextDay, err := st.ListDailyLLMTokenUsage(ctx, "2026-12-27", 0)
+	if err != nil {
+		t.Fatalf("ListDailyLLMTokenUsage(next day): %v", err)
+	}
+	if len(nextDay) != 0 {
+		t.Fatalf("next-day usage = %+v, want empty", nextDay)
+	}
+}
+
 func TestRelevanceJudgeCache(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
@@ -560,7 +625,7 @@ func TestRelevanceJudgeCache(t *testing.T) {
 		Relevant:     true,
 		Confidence:   0.82,
 		Reason:       "coincidencia clara en titulo",
-		Provider:     "gemini-2",
+		Provider:     "claude-3-opus",
 		CreatedAt:    now,
 	}
 	if err := store.PutRelevanceCache(ctx, want); err != nil {
@@ -586,7 +651,7 @@ func TestRelevanceJudgeCache(t *testing.T) {
 		Relevant:     false,
 		Confidence:   0.4,
 		Reason:       "boilerplate",
-		Provider:     "gemini-3",
+		Provider:     "gemini-1.5-pro",
 		CreatedAt:    now.Add(time.Hour),
 	}
 	if err := store.PutRelevanceCache(ctx, refreshed); err != nil {

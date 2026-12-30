@@ -24,6 +24,7 @@ const (
 	negationCuesFile                = "negation_cues.json"
 	seniorityCuesFile               = "seniority_cues.json"
 	relevanceCuesFile               = "relevance_cues.json"
+	keywordPoliciesFile             = "keyword_policies.json"
 )
 
 // Catalog holds every embedded catalog after parsing and validation.
@@ -43,6 +44,7 @@ type Catalog struct {
 	negationCues    map[string]NegationCues
 	seniorityCues   SeniorityCues
 	relevanceCues   RelevanceCues
+	keywordPolicies KeywordPolicies
 }
 
 // Load reads, parses and validates all embedded JSON catalogs.
@@ -63,6 +65,7 @@ func Load(ctx context.Context) (*Catalog, error) {
 		negationCuesFile,
 		seniorityCuesFile,
 		relevanceCuesFile,
+		keywordPoliciesFile,
 	}
 	for _, name := range files {
 		if err := ctx.Err(); err != nil {
@@ -110,6 +113,8 @@ func Load(ctx context.Context) (*Catalog, error) {
 			catalog.seniorityCues, err = parseSeniorityCues(raw)
 		case relevanceCuesFile:
 			catalog.relevanceCues, err = parseRelevanceCues(raw)
+		case keywordPoliciesFile:
+			catalog.keywordPolicies, err = parseKeywordPolicies(raw)
 		}
 		if err != nil {
 			return nil, err
@@ -218,5 +223,14 @@ func (c *Catalog) RelevanceCues() RelevanceCues {
 	return RelevanceCues{
 		GenericKeywords: append([]string(nil), c.relevanceCues.GenericKeywords...),
 		BoilerplateCues: append([]string(nil), c.relevanceCues.BoilerplateCues...),
+	}
+}
+
+// KeywordPolicies returns a copy of the per-policy keyword lists.
+func (c *Catalog) KeywordPolicies() KeywordPolicies {
+	return KeywordPolicies{
+		TitleOnly:       append([]string(nil), c.keywordPolicies.TitleOnly...),
+		ContextRequired: append([]string(nil), c.keywordPolicies.ContextRequired...),
+		Normal:          append([]string(nil), c.keywordPolicies.Normal...),
 	}
 }
