@@ -17,6 +17,7 @@ import (
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/languages"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/locations"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/matching"
+	"github.com/NikoMalek/job-sniper-discord-bot/internal/profiler"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/scrapers"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/store"
 )
@@ -95,6 +96,20 @@ type PortalRegistry interface {
 	PortalNames(slugs []string) []string
 }
 
+// KeywordProfiler is the optional keyword relevance profiler used by admin
+// commands. The concrete implementation is *profiler.KeywordProfiler; when it
+// is nil, commands keep the default Go heuristic behavior.
+type KeywordProfiler interface {
+	// MarkDirty queues a local SQLite-only profile refresh after a keyword
+	// change. It never calls the LLM synchronously.
+	MarkDirty(ctx context.Context, guildID int64, keywords []string) error
+	// ProfileView returns the display notes (rules, summary and pending
+	// state) for a guild's keywords without calling the LLM.
+	ProfileView(
+		ctx context.Context, guildID int64, keywords []string,
+	) (profiler.KeywordProfileView, error)
+}
+
 // AdminOptions configures an Admin instance. Defaults come from the embedded
 // catalogs and the shared scraper registry.
 type AdminOptions struct {
@@ -102,6 +117,7 @@ type AdminOptions struct {
 	Registry           PortalRegistry
 	Catalog            *data.Catalog
 	Matcher            *matching.Matcher
+	Profiler           KeywordProfiler
 	Settings           config.Settings
 	Latency            func() time.Duration
 	ParseLocation      func(string) (locations.LocationIntent, error)
@@ -119,6 +135,7 @@ type Admin struct {
 	store         Store
 	portals       PortalRegistry
 	matcher       *matching.Matcher
+	profiler      KeywordProfiler
 	interval      float64
 	latency       func() time.Duration
 	parseLocation func(string) (locations.LocationIntent, error)
@@ -189,6 +206,7 @@ func NewAdmin(ctx context.Context, options AdminOptions) (*Admin, error) {
 		store:         options.Store,
 		portals:       registry,
 		matcher:       matcher,
+		profiler:      options.Profiler,
 		interval:      options.Settings.CheckIntervalMinutes,
 		latency:       latency,
 		parseLocation: parseLocation,
@@ -687,6 +705,7 @@ func (a *Admin) AddKeyword(ctx context.Context, guildID int64, value string) (Re
 					store.MaxKeywordsPerGuild,
 				)
 				if len(added) > 0 {
+					a.markKeywordsDirty(ctx, guildID)
 					return textResponse(formatTermsWithSuffix("Palabras clave agregadas", added, limitMsg)), nil
 				}
 				return textResponse(limitMsg), nil
@@ -698,9 +717,30 @@ func (a *Admin) AddKeyword(ctx context.Context, guildID int64, value string) (Re
 		}
 	}
 	if len(added) > 0 {
+		a.markKeywordsDirty(ctx, guildID)
 		return textResponse(formatTermsResponse("Palabras clave agregadas", added)), nil
 	}
 	return textResponse("Todas las palabras clave ya estaban configuradas."), nil
+}
+
+// markKeywordsDirty queues a fast local keyword profile refresh after a real
+// keyword change. It only writes to SQLite (the profiler debounces the LLM
+// evaluation and never calls it synchronously) and never fails the command:
+// errors are logged as warnings.
+func (a *Admin) markKeywordsDirty(ctx context.Context, guildID int64) {
+	if a.profiler == nil {
+		return
+	}
+	config, err := a.store.GetGuildConfig(ctx, guildID)
+	if err != nil {
+		slog.Warn("Could not reload guild config to mark keyword profile dirty",
+			"guild_id", guildID, "error", err)
+		return
+	}
+	if err := a.profiler.MarkDirty(ctx, guildID, config.Keywords); err != nil {
+		slog.Warn("Could not mark keyword profile dirty",
+			"guild_id", guildID, "error", err)
+	}
 }
 
 // RemoveKeyword removes comma-separated keywords.
@@ -725,6 +765,7 @@ func (a *Admin) RemoveKeyword(ctx context.Context, guildID int64, value string) 
 		}
 	}
 	if len(removed) > 0 {
+		a.markKeywordsDirty(ctx, guildID)
 		return textResponse(fmt.Sprintf("Palabras clave eliminadas: **%s**.", strings.Join(removed, ", "))), nil
 	}
 	return textResponse("No encontré ninguna de esas palabras clave."), nil
@@ -1334,7 +1375,11 @@ func (a *Admin) ListLocations(ctx context.Context, guildID int64) (Response, err
 	}), nil
 }
 
-// ListKeywords reports the effective guild configuration.
+// ListKeywords reports the effective guild configuration. When a keyword
+// profiler is configured and the guild has keywords, each keyword is listed
+// with its Spanish relevance note and the detected profile summary is shown;
+// otherwise the classic compact summary is used. Annotated content is paginated
+// so it never exceeds Discord's 2000-character message limit.
 func (a *Admin) ListKeywords(ctx context.Context, guildID int64) (Response, error) {
 	config, err := a.store.GetGuildConfig(ctx, guildID)
 	if err != nil {
@@ -1353,10 +1398,6 @@ func (a *Admin) ListKeywords(ctx context.Context, guildID int64) (Response, erro
 		}
 		locationsText = strings.Join(labels, " · ")
 	}
-	keywords := strings.Join(config.Keywords, ", ")
-	if keywords == "" {
-		keywords = "Ninguna"
-	}
 	blockedKeywords := strings.Join(config.BlacklistedKeywords, ", ")
 	if blockedKeywords == "" {
 		blockedKeywords = "Ninguna"
@@ -1373,18 +1414,35 @@ func (a *Admin) ListKeywords(ctx context.Context, guildID int64) (Response, erro
 	if langs == "" {
 		langs = "Todos"
 	}
-	parts := []string{
+	head := []string{
 		"**Canal:** " + channel,
 		fmt.Sprintf("**Ubicaciones (%d/%d):** %s", len(config.Locations), a.maxLocations, locationsText),
 		"**Portales:** " + a.portalSummary(config.Portals, intents),
 		"**Antigüedad máxima:** " + formatAge(config.MaxAgeHours),
-		"**Palabras clave:** " + keywords,
+	}
+	tail := []string{
 		"**Palabras excluidas:** " + blockedKeywords,
 		"**Empresas ignoradas:** " + companies,
 		"**Orígenes ignorados:** " + origins,
 		"**Idiomas:** " + langs,
 	}
 	warnings := a.pauseWarnings(config.Portals, intents)
+
+	if notes := a.keywordNotes(ctx, guildID, config.Keywords); notes != nil {
+		parts := append(append([]string(nil), head...), notes...)
+		parts = append(parts, tail...)
+		if len(warnings) > 0 {
+			parts = append(parts, strings.Join(warnings, "\n"), PAUSE_HELP)
+		}
+		return paginatedTextResponse("list-keywords", strings.Join(parts, "\n\n")), nil
+	}
+
+	keywords := strings.Join(config.Keywords, ", ")
+	if keywords == "" {
+		keywords = "Ninguna"
+	}
+	parts := append(append([]string(nil), head...), "**Palabras clave:** "+keywords)
+	parts = append(parts, tail...)
 	if len(warnings) > 0 {
 		parts = append(parts, strings.Join(warnings, "\n"), PAUSE_HELP)
 	}
@@ -1394,6 +1452,91 @@ func (a *Admin) ListKeywords(ctx context.Context, guildID int64) (Response, erro
 		{index: 6, label: "**Empresas ignoradas:** ", items: config.BlacklistedCompanies, empty: "Ninguna"},
 		{index: 7, label: "**Orígenes ignorados:** ", items: config.BlacklistedOrigins, empty: "Ninguno"},
 	})), nil
+}
+
+// keywordNotes builds the annotated keyword section for /list-keywords: the
+// detected profile summary (when a stored profile matches the current
+// keywords), one Spanish note per keyword, and a discreet notice while the
+// detailed LLM evaluation is pending. It returns nil when no profiler is
+// configured, when the guild has no keywords, or when the profile cannot be
+// read, so the caller falls back to the classic summary.
+func (a *Admin) keywordNotes(
+	ctx context.Context, guildID int64, keywords []string,
+) []string {
+	if a.profiler == nil || len(keywords) == 0 {
+		return nil
+	}
+	view, err := a.profiler.ProfileView(ctx, guildID, keywords)
+	if err != nil {
+		slog.Warn("Could not read keyword profile for /list-keywords",
+			"guild_id", guildID, "error", err)
+		return nil
+	}
+	rulesByKeyword := make(map[string]matching.KeywordRule, len(view.Rules))
+	for _, rule := range view.Rules {
+		rulesByKeyword[matching.Normalize(rule.Keyword)] = rule
+	}
+	parts := make([]string, 0, 3)
+	if view.Summary != "" {
+		parts = append(parts, "**Perfil detectado:** "+view.Summary)
+	}
+	lines := make([]string, 0, len(keywords)+2)
+	lines = append(lines, fmt.Sprintf(
+		"**Palabras clave (%d/%d):**", len(keywords), store.MaxKeywordsPerGuild,
+	))
+	for _, keyword := range keywords {
+		line := "• `" + keyword + "`"
+		if note := formatKeywordNote(rulesByKeyword[matching.Normalize(keyword)]); note != "" {
+			line += " — *" + note + "*"
+		}
+		lines = append(lines, line)
+	}
+	if view.Pending {
+		lines = append(lines, "⏳ _Evaluación detallada pendiente…_")
+	}
+	parts = append(parts, strings.Join(lines, "\n"))
+	return parts
+}
+
+// formatKeywordNote renders one keyword rule as a short Spanish note for
+// /list-keywords (for example "baja · requiere contexto"). The "normal"
+// policy adds no extra text, and unknown weights or policies are omitted so
+// partial rules still render sensibly.
+func formatKeywordNote(rule matching.KeywordRule) string {
+	weight := keywordWeightLabel(rule.Weight)
+	policy := keywordPolicyLabel(rule.Policy)
+	switch {
+	case weight != "" && policy != "":
+		return weight + " · " + policy
+	case weight != "":
+		return weight
+	default:
+		return policy
+	}
+}
+
+func keywordWeightLabel(weight matching.KeywordWeight) string {
+	switch weight {
+	case matching.WeightLow:
+		return "baja"
+	case matching.WeightMedium:
+		return "media"
+	case matching.WeightHigh:
+		return "alta"
+	default:
+		return ""
+	}
+}
+
+func keywordPolicyLabel(policy matching.KeywordPolicy) string {
+	switch policy {
+	case matching.PolicyContextRequired:
+		return "requiere contexto"
+	case matching.PolicyTitleOnly:
+		return "solo en el título"
+	default:
+		return ""
+	}
 }
 
 type configListSection struct {

@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -20,6 +21,8 @@ func TestNewAppliesDefaults(t *testing.T) {
 		options.Retention = 0
 		options.MaxPortals = 0
 		options.MaxFlushes = 0
+		options.ProfilerBatch = 0
+		options.ProfilerTimeout = 0
 	})
 	if monitor.interval != DefaultInterval {
 		t.Fatalf("interval = %v, want %v", monitor.interval, DefaultInterval)
@@ -38,6 +41,12 @@ func TestNewAppliesDefaults(t *testing.T) {
 	}
 	if got := cap(monitor.flushSem.tokens); got != DefaultFlushConcurrency {
 		t.Fatalf("flush concurrency = %d, want %d", got, DefaultFlushConcurrency)
+	}
+	if monitor.profilerBatch != DefaultProfilerBatch {
+		t.Fatalf("profiler batch = %d, want %d", monitor.profilerBatch, DefaultProfilerBatch)
+	}
+	if monitor.profilerTimeout != DefaultProfilerTimeout {
+		t.Fatalf("profiler timeout = %v, want %v", monitor.profilerTimeout, DefaultProfilerTimeout)
 	}
 }
 
@@ -330,16 +339,34 @@ func TestRunOnceSkipsPortalWhenChannelIsUnavailable(t *testing.T) {
 func TestRunOnceLogsCleanupCounts(t *testing.T) {
 	monitor, deps := setupMonitor(t, func(_ *Options, deps *testDeps) {
 		deps.store.cleanupBoth = true
+		deps.store.relevanceCleanupResult = 4
 	})
 	monitor.RunOnce(context.Background())
 	logs := deps.logs.String()
 	for _, want := range []string{
 		"Pruned 2 notification records older than 25 hours",
 		"Pruned 3 tracking tokens older than 25 hours",
+		"Pruned 4 relevance judge cache entries older than 168 hours",
 	} {
 		if !strings.Contains(logs, want) {
 			t.Fatalf("logs do not contain %q:\n%s", want, logs)
 		}
+	}
+	deps.store.mu.Lock()
+	relevanceCleanupCalls := deps.store.relevanceCleanupCalls
+	deps.store.mu.Unlock()
+	if relevanceCleanupCalls != 1 {
+		t.Fatalf("CleanupRelevanceCache calls = %d, want 1", relevanceCleanupCalls)
+	}
+}
+
+func TestRunOnceLogsRelevanceCacheCleanupError(t *testing.T) {
+	monitor, deps := setupMonitor(t, func(_ *Options, deps *testDeps) {
+		deps.store.relevanceCleanupErr = errors.New("database busy")
+	})
+	monitor.RunOnce(context.Background())
+	if logs := deps.logs.String(); !strings.Contains(logs, "Could not prune relevance judge cache") {
+		t.Fatalf("logs do not mention relevance cache cleanup error:\n%s", logs)
 	}
 }
 

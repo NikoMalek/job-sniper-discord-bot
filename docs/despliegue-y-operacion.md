@@ -53,6 +53,57 @@ defecto (ChileTrabajos `always`; el resto `fallback`). `JOB_PROXY_MODE=off` es s
 desarrollo local. Deja también `FALLBACK_PROXY_URL`/`FALLBACK_PROXY_TOKEN` vacíos si
 no despliegas el proxy de respaldo en Vercel.
 
+### LLM opcional, presupuestos y relevancia
+
+El bot arranca y opera al 100 % sin variables `LLM_*`: los perfiles de keywords y la
+zona gris usan la heurística Go y las cachés locales de SQLite. Configura los secretos
+**solo** en el panel de Dokploy (o en `.env` local ignorado por git), nunca en el
+repositorio.
+
+- `LLM_CHAIN`: IDs separados por comas en orden de prioridad/fallback. Por cada `<ID>`
+  se leen `LLM_<ID>_KIND` (`openai_compat` o `gemini`), `LLM_<ID>_MODEL`,
+  `LLM_<ID>_API_KEY`, `LLM_<ID>_SUPPORTS_PDF` y `LLM_<ID>_BASE_URL` (obligatoria en
+  `openai_compat`; en Gemini usa `https://generativelanguage.googleapis.com` por
+  defecto). Una cadena vacía deshabilita el LLM; una entrada declarada con error
+  (p. ej. falta `MODEL` o `KIND` inválido) impide el arranque.
+- `LLM_<ID>_THINKING` es opcional (`true`/`false`) para endpoints `openai_compat`
+  compatibles con `chat_template_kwargs.enable_thinking`. Si no se define, se omite
+  del request y se mantiene el comportamiento predeterminado del modelo. No está
+  soportado para `gemini`.
+- `LLM_CV_CHAIN`: mismo formato, reservado para el futuro analizador de CV; no se usa
+  todavía en el arranque actual.
+- `KEYWORD_PROFILE_DAILY_BUDGET` (defecto `20`), `KEYWORD_PROFILE_DEBOUNCE_SECONDS`
+  (defecto `90`) y `KEYWORD_PROFILE_GUILD_HOURLY_LIMIT` (defecto `5`): cuotas del
+  perfilador. Valores vacíos usan el defecto; inválidos o ≤0 impiden arrancar.
+- `RELEVANCE_JUDGE_MODE` (`off` | `shadow` | `enforce`, vacío = `shadow`),
+  `RELEVANCE_JUDGE_DAILY_BUDGET` (defecto `300` por servidor),
+  `RELEVANCE_JUDGE_GLOBAL_DAILY_BUDGET` (defecto `300` entre todos los servidores)
+  y `RELEVANCE_JUDGE_MAX_BATCH` (defecto `10`): comportamiento y cuotas del juez
+  de zona gris. Los presupuestos cuentan llamadas exitosas, no ofertas. La caché
+  de veredictos se comparte entre servidores solo si coincide la oferta y el
+  conjunto normalizado de keywords. Se recomienda desplegar primero en `shadow`,
+  revisar `Shadow judge verdict` y solo después cambiar a `enforce`.
+- Las API keys nunca se escriben en logs: los proveedores `openai_compat` usan el
+  header `Authorization: Bearer` y los `gemini` usan `x-goog-api-key` (nunca query
+  string). El cliente compartido aplica fallback por cadena, timeout de 20 s, límite
+  de 2 MiB, cooldown escalonado (1 → 5 → 15 min) ante fallos reintentables y bloqueo
+  del proveedor hasta el siguiente día UTC cuando se detecta cuota diaria agotada.
+- Los presupuestos diarios se guardan en SQLite (`llm_daily_usage`, día UTC), la caché
+  global de términos en `keyword_term_scores`, los perfiles y la cola en
+  `guild_keyword_profiles`/`guild_keyword_profile_terms`, y los veredictos del juez en
+  `relevance_judge_cache` (purga automática a los 7 días). Mantén persistido el volumen
+  de `DB_PATH` para conservar esas cachés y cuotas entre reinicios.
+- El consumo LLM por día, servidor, función, proveedor y modelo se acumula en
+  `llm_daily_token_usage`; `guild_id = 0` contiene los agregados globales. Guarda el
+  volumen de SQLite durante el período que quieras analizar. Se registran tokens si
+  el proveedor los devuelve; las llamadas sin esa metadata quedan contadas con tokens
+  en cero y `reported_requests` sin incrementar. Esto permite estimar promedios de
+  tokens, pero no dólares, y no incluye intentos fallidos de fallback.
+- Observabilidad: `LOG_LEVEL=INFO` muestra el estado del juez al arrancar, envíos con
+  `match_keyword`/`match_field`/`match_zone`/`match_snippet`, decisiones de zona gris y
+  `Shadow judge verdict`; `DEBUG` agrega detalles de perfiles de keywords, saltos de
+  proveedores por cooldown/cuota y el filtro de idioma.
+
 ## Proxies opcionales
 
 Hay dos capas complementarias: un proxy principal en Cloudflare Workers y un proxy de respaldo en Vercel.
@@ -123,5 +174,9 @@ En local déjalos vacíos (igual que `JOB_PROXY_*`).
 - **El bot no arranca tras editar un JSON**: `data.Load` valida los catálogos al inicio y aborta indicando el archivo/problema. Corrige el JSON (ver [portales-y-datos.md](portales-y-datos.md)) y reinicia.
 - **Avisos duplicados tras reiniciar**: suele significar que `DB_PATH` no apunta al volumen persistido (`/app/data` en Docker). Verifica `data/jobs.db` (y los `-wal`/`-shm`) dentro del volumen.
 - **Un portal aparece pausado (⏸️)**: todas las ubicaciones del servidor quedan fuera de su cobertura. Revisa `/list-portals` y ajusta ubicaciones con `/add-location` o quita el portal con `/remove-portal`.
+- **El bot no arranca por configuración LLM**: algún proveedor declarado en `LLM_CHAIN` tiene `KIND` distinto de `openai_compat`/`gemini`, falta `MODEL` o `BASE_URL` en `openai_compat`, o `SUPPORTS_PDF`/presupuestos/modo no son válidos. El log de arranque indica la variable; si quieres desactivar el LLM, deja `LLM_CHAIN` vacía.
+- **Perfiles de keywords quedan pendientes**: revisa el presupuesto diario (`KEYWORD_PROFILE_DAILY_BUDGET`), el límite horario por servidor y los logs de cooldown/cuota del proveedor. Al agotarse la cuota diaria o el presupuesto, el perfil queda `pending` y se reintenta automáticamente al cambiar el día UTC; no requiere reiniciar.
+- **Ofertas dudosas en zona gris**: con `RELEVANCE_JUDGE_MODE=shadow` no se descartan (solo se loguea el veredicto); con `enforce` se descartan las `relevant=false` y, si el juez falla o se agota la cuota diaria, se aplica la política determinista por defecto (permitir). El modo `off` nunca llama al juez. Revisa `Shadow judge verdict` y los contadores `gray_zone_allowed`/`gray_zone_skips` del flush.
+- **Presupuesto del juez agotado**: `RELEVANCE_JUDGE_DAILY_BUDGET` limita cada servidor y `RELEVANCE_JUDGE_GLOBAL_DAILY_BUDGET` limita el total diario del bot. Al agotarse cualquiera, las ofertas grises no resueltas usan el fallback determinista; las entradas de caché no consumen llamadas.
 - **Logs**: `LOG_LEVEL=DEBUG` en local/entorno de staging da el detalle de scrapers y del monitor; `WARNING`/`ERROR` van a stderr según `internal/config/logging.go`.
-- **Limpieza automática**: las filas de `notified_jobs` se purgan a las 25 h (`NotifiedRetentionHours`); no requiere cronjobs externos.
+- **Limpieza automática**: las filas de `notified_jobs` se purgan a las 25 h (`NotifiedRetentionHours`) y la caché del juez de relevancia (`relevance_judge_cache`) a los 7 días (`RelevanceCacheRetentionHours`), en cada ciclo del monitor; no requiere cronjobs externos.
