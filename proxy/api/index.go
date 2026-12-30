@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -13,6 +14,42 @@ import (
 
 const defaultAllowedHosts = "www.chiletrabajos.cl,www.linkedin.com,cl.linkedin.com,*.computrabajo.com,firstjob.me,www.firstjob.me,www.getonbrd.com,www.trabajando.cl,freehire.me,www.bne.cl,www.laborum.cl,www.empleospublicos.cl"
 const defaultPostAllowedHosts = "www.bne.cl,www.laborum.cl"
+
+// proxyClient is reused across requests to share keep-alive connections and
+// TLS sessions without storing cookies (Jar is nil).
+var proxyClient = &http.Client{
+	Timeout: 15 * time.Second,
+	Transport: &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: time.Second,
+	},
+	CheckRedirect: checkRedirect,
+}
+
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if req.URL == nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") || req.URL.Hostname() == "" {
+		return errors.New("invalid redirect URL")
+	}
+	if !isAllowedHost(req.URL.Hostname()) {
+		return errors.New("redirect host not allowed")
+	}
+	if req.Method == http.MethodPost && !isPostAllowedHost(req.URL.Hostname()) {
+		return errors.New("POST redirect not allowed for host")
+	}
+	if req.Method != http.MethodPost && !strings.EqualFold(req.URL.Hostname(), "www.empleospublicos.cl") {
+		req.Header.Del("Referer")
+	}
+	return nil
+}
 
 func isHostInList(host, raw string) bool {
 	host = strings.ToLower(strings.TrimSpace(host))
@@ -69,28 +106,6 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 	if !isAllowedHost(parsed.Hostname()) {
 		http.Error(w, "Host not allowed", http.StatusForbidden)
 		return
-	}
-
-	client := &http.Client{
-		Timeout: 15 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
-			}
-			if req.URL == nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") || req.URL.Hostname() == "" {
-				return errors.New("invalid redirect URL")
-			}
-			if !isAllowedHost(req.URL.Hostname()) {
-				return errors.New("redirect host not allowed")
-			}
-			if req.Method == http.MethodPost && !isPostAllowedHost(req.URL.Hostname()) {
-				return errors.New("POST redirect not allowed for host")
-			}
-			if req.Method != http.MethodPost && !strings.EqualFold(req.URL.Hostname(), "www.empleospublicos.cl") {
-				req.Header.Del("Referer")
-			}
-			return nil
-		},
 	}
 
 	method := http.MethodGet
@@ -159,7 +174,7 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	resp, err := client.Do(req)
+	resp, err := proxyClient.Do(req)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
