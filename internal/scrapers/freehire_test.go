@@ -395,3 +395,27 @@ func TestFreehireErrorPaths(t *testing.T) {
 		}
 	})
 }
+
+func TestFreehireCleanTitle(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "plain title", raw: "  Backend Go Engineer  ", want: "Backend Go Engineer"},
+		{name: "h1 markdown heading", raw: "# Front-end Software Engineer", want: "Front-end Software Engineer"},
+		{name: "h3 markdown heading with spaces", raw: "  ###   Data Engineer (Remote)  ", want: "Data Engineer (Remote)"},
+		{name: "preserves C# token", raw: "C# Backend Developer", want: "C# Backend Developer"},
+		{name: "preserves hash without space", raw: "#1 Sales Representative", want: "#1 Sales Representative"},
+		{name: "unescapes html entities", raw: "## DevOps &amp; SRE", want: "DevOps & SRE"},
+		{name: "hash-only heading becomes empty", raw: "###   ", want: ""},
+		{name: "empty whitespace", raw: "   \t\n  ", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := freehireCleanTitle(tt.raw); got != tt.want {
+				t.Errorf("freehireCleanTitle(%q) = %q, want %q", tt.raw, got, tt.want)
+			}
+		})
+	}
+}

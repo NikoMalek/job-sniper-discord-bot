@@ -848,3 +848,25 @@ func TestClientCheckRedirectBlocksUnsafeTargets(t *testing.T) {
 		})
 	}
 }
+
+func TestClientWrapsErrRateLimitedOn429Exhaustion(t *testing.T) {
+	status := http.StatusTooManyRequests
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+	}))
+	defer server.Close()
+
+	client, _ := newTestClient(t, server, Options{Source: "LinkedIn"})
+	retries := 0
+
+	_, err := client.Fetch(context.Background(), Request{URL: server.URL, Retries: &retries})
+	if !errors.Is(err, ErrNoResponse) || !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("429 err = %v, want wrapped ErrNoResponse and ErrRateLimited", err)
+	}
+
+	status = http.StatusInternalServerError
+	_, err = client.Fetch(context.Background(), Request{URL: server.URL, Retries: &retries})
+	if !errors.Is(err, ErrNoResponse) || errors.Is(err, ErrRateLimited) {
+		t.Fatalf("500 err = %v, want ErrNoResponse without ErrRateLimited", err)
+	}
+}

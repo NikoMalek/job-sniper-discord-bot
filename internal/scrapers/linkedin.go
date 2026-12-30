@@ -2,10 +2,12 @@ package scrapers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
 	"math/rand"
+	"net/http"
 	"net/url"
 	"regexp"
 	"sort"
@@ -31,17 +33,19 @@ const (
 	// LinkedInProxyMode describes the Worker fallback transport.
 	LinkedInProxyMode = "fallback"
 
-	linkedInSearchRetries    = 2
-	linkedInDetailRetries    = 2
-	linkedInMaxSearchPages   = 10
-	linkedInSearchPageSize   = 10
-	linkedInDetailMinDelay   = 800 * time.Millisecond
-	linkedInDetailMaxDelay   = 1400 * time.Millisecond
-	linkedInSearchMinDelay   = time.Second
-	linkedInSearchMaxDelay   = 2 * time.Second
-	linkedInDescriptionTTL   = 30 * time.Minute
-	linkedInDescriptionLimit = 500
-	linkedInUnknownText      = "No especificada"
+	linkedInSearchRetries     = 2
+	linkedInDetailRetries     = 2
+	linkedInMaxSearchPages    = 10
+	linkedInSearchPageSize    = 10
+	linkedInMaxDetailFailures = 3
+	linkedInRateLimitCooldown = 3 * time.Second
+	linkedInDetailMinDelay    = 800 * time.Millisecond
+	linkedInDetailMaxDelay    = 1400 * time.Millisecond
+	linkedInSearchMinDelay    = time.Second
+	linkedInSearchMaxDelay    = 2 * time.Second
+	linkedInDescriptionTTL    = 30 * time.Minute
+	linkedInDescriptionLimit  = 500
+	linkedInUnknownText       = "No especificada"
 )
 
 var (
@@ -291,8 +295,11 @@ func (s *LinkedInScraper) FetchJobs(
 	if known == nil {
 		known = map[string]struct{}{}
 	}
+
 	knownCount, cachedCount, fetchedCount := 0, 0, 0
 	withoutDescription, deferredCount := 0, 0
+	consecutiveDetailFailures := 0
+	detailAborted := false
 	enriched := make([]job.Job, 0, len(result.Order))
 
 	for _, id := range result.Order {
@@ -318,7 +325,7 @@ func (s *LinkedInScraper) FetchJobs(
 			}
 			continue
 		}
-		if s.fetcher.CircuitOpen() {
+		if detailAborted || s.fetcher.CircuitOpen() {
 			deferredCount++
 			continue
 		}
@@ -329,26 +336,46 @@ func (s *LinkedInScraper) FetchJobs(
 			Retries: linkedInRetryCount(linkedInDetailRetries),
 			Label:   "job " + id,
 		})
+		rateLimited := false
+		failed := false
 		switch {
 		case err != nil || response == nil:
+			rateLimited = errors.Is(err, httpclient.ErrRateLimited)
 			slog.Warn(
 				"LinkedIn description unavailable; deferring to next cycle",
 				"job", id, "error", err,
 			)
-			deferredCount++
-			continue
+			failed = true
 		case !response.IsSuccess():
+			rateLimited = response.StatusCode == http.StatusTooManyRequests
 			slog.Warn(
 				"LinkedIn returned a non-success status; deferring to next cycle",
 				"job", id, "status", response.StatusCode,
 			)
-			deferredCount++
-			continue
+			failed = true
 		case httpclient.IsAuthwall(response):
 			slog.Warn("LinkedIn authwall for job; deferring to next cycle", "job", id)
+			failed = true
+		}
+		if failed {
 			deferredCount++
+			consecutiveDetailFailures++
+			if consecutiveDetailFailures >= linkedInMaxDetailFailures {
+				detailAborted = true
+				slog.Warn(
+					"LinkedIn detail pass stopping early after consecutive failures; deferring remaining jobs",
+					"consecutive_failures", consecutiveDetailFailures,
+				)
+				continue
+			}
+			if rateLimited {
+				if err := s.sleep(ctx, linkedInRateLimitCooldown); err != nil {
+					return nil, fmt.Errorf("linkedin rate limit cooldown: %w", err)
+				}
+			}
 			continue
 		}
+		consecutiveDetailFailures = 0
 
 		description := linkedInParseDescription(response.Text())
 		fetchedCount++

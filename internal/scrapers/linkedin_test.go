@@ -583,6 +583,7 @@ type linkedInDetail struct {
 	body     string
 	status   int
 	finalURL string
+	err      error
 }
 
 type linkedInStubFetcher struct {
@@ -610,6 +611,9 @@ func (f *linkedInStubFetcher) Fetch(
 	}
 	id := strings.TrimPrefix(request.Label, "job ")
 	detail := f.details[id]
+	if detail.err != nil {
+		return nil, detail.err
+	}
 	status := detail.status
 	if status == 0 {
 		status = 200
@@ -885,5 +889,62 @@ func TestLinkedInProxyHostsAndRegistry(t *testing.T) {
 	scraper := DefaultRegistry().Get(LinkedInSlug)
 	if scraper == nil || scraper.Source() != LinkedInSource {
 		t.Fatalf("default registry LinkedIn = %+v", scraper)
+	}
+}
+
+func TestLinkedInAbortsDetailPassAfterConsecutive429AndAppliesCooldown(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC)
+	fetcher := &linkedInStubFetcher{
+		pages: map[int]string{
+			1: linkedInCardHTML("a") + linkedInCardHTML("b") + linkedInCardHTML("c") +
+				linkedInCardHTML("cached") + linkedInCardHTML("skipped"),
+		},
+		details: map[string]linkedInDetail{
+			"a":       {err: fmt.Errorf("%w: %w: status 429 after 3 attempts", httpclient.ErrNoResponse, httpclient.ErrRateLimited)},
+			"b":       {err: fmt.Errorf("%w: %w: status 429 after 3 attempts", httpclient.ErrNoResponse, httpclient.ErrRateLimited)},
+			"c":       {status: 429},
+			"skipped": {body: `<div class="show-more-less-html__markup">Should not be fetched</div>`},
+		},
+	}
+	var sleeps []time.Duration
+	scraper := NewLinkedInScraper(LinkedInOptions{
+		Fetcher:    fetcher,
+		Clock:      func() time.Time { return now },
+		CacheClock: func() time.Time { return now },
+		Sleep: func(_ context.Context, d time.Duration) error {
+			sleeps = append(sleeps, d)
+			return nil
+		},
+		Random: func() float64 { return 0.5 },
+	})
+	scraper.storeDescription("cached", "Already cached description")
+
+	got, err := scraper.FetchJobs(ctx, []string{"python"}, "Chile", 24, nil)
+	if err != nil {
+		t.Fatalf("fetch jobs: %v", err)
+	}
+	if len(got) != 1 || got[0].ID != "cached" || got[0].Description != "Already cached description" {
+		t.Fatalf("got = %+v, want only cached job", got)
+	}
+	// Expect 2 searches (p1, empty p2) + 3 failed detail requests (a, b, c).
+	// "skipped" must not be fetched after 3 consecutive failures.
+	calls := fetcher.Calls()
+	if len(calls) != 5 {
+		t.Fatalf("made %d calls, want 5 (2 searches + 3 detail attempts)", len(calls))
+	}
+	for _, call := range calls {
+		if call.Label == "job skipped" {
+			t.Fatal("detail pass must stop before fetching 'skipped'")
+		}
+	}
+	cooldownCount := 0
+	for _, d := range sleeps {
+		if d == linkedInRateLimitCooldown {
+			cooldownCount++
+		}
+	}
+	if cooldownCount != linkedInMaxDetailFailures-1 {
+		t.Fatalf("rate-limit cooldowns = %d, want %d", cooldownCount, linkedInMaxDetailFailures-1)
 	}
 }

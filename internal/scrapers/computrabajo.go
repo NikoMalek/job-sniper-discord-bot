@@ -527,14 +527,27 @@ func (s *ComputrabajoScraper) FetchJobs(
 
 		detail := computrabajoParseDetail(response.Text())
 		if detail == nil {
+			fallback := computrabajoFallbackDetail(response.Text())
+			fallbackJob := computrabajoApplyFallback(cardJob, fallback)
+			if fallbackJob.Description == "" && computrabajoLooksBlocked(response.Text()) {
+				slog.Warn("Computrabajo detail returned a challenge page; deferring", "job", id)
+				errorCount++
+				remaining[id] = cardJob
+				remainingOrder = append(remainingOrder, id)
+				continue
+			}
 			withoutDetail++
-			slog.Warn(
+			slog.Debug(
 				"Computrabajo job has no JobPosting data; using the visible page as fallback",
 				"job", id,
 			)
-			enriched = append(enriched, computrabajoApplyFallback(
-				cardJob, computrabajoFallbackDetail(response.Text()),
-			))
+			if fallbackJob.PublishedAtDatetime != nil && fallbackJob.Description != "" {
+				s.storeDetail(id, fallbackJob, *fallbackJob.PublishedAtDatetime)
+			}
+			enriched = append(enriched, fallbackJob)
+			if err := s.sleep(ctx, s.detailDelay()); err != nil {
+				return nil, fmt.Errorf("computrabajo detail delay: %w", err)
+			}
 			continue
 		}
 		detailed, posted, ok := computrabajoJobFromDetail(cardJob, detail, s.catalog.LogoBaseURL)
