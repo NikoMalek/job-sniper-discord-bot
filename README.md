@@ -163,6 +163,168 @@ FALLBACK_PROXY_TOKEN=
 
 Así las pruebas locales nunca pasan por ningún proxy.
 
+## Relevancia de ofertas y LLM opcional
+
+El bot funciona al 100% sin configurar ningún proveedor LLM: las reglas
+deterministas de Go y las cachés locales de SQLite son la base. `LLM_CHAIN` es
+opcional y solo mejora los perfiles de keywords y el juez de la zona gris.
+
+### Zonas de relevancia (`verde` / `gris` / `roja`)
+
+Cada grupo de vacantes se evalúa contra las keywords del servidor y se clasifica
+en una de tres zonas (observable en los logs con `match_zone`, `match_keyword`,
+`match_field` y `match_snippet`):
+
+- **Verde**: coincidencia confiable, se publica siempre. Ocurre con una keyword
+  de peso alto (o no marcada como baja/requiere contexto) en el título o fuera
+  de texto corporativo, o con **2 o más keywords distintas válidas** en la
+  vacante.
+- **Gris**: coincidencia ambigua; por defecto se permite publicar, salvo que el
+  juez de relevancia decida lo contrario (ver más abajo). Ocurre con una única
+  keyword de peso bajo o que requiere contexto (por ejemplo `it`, `ti`, `qa` o
+  términos genéricos como `desarrollo` o `soporte`), o con una keyword ambigua
+  encontrada en el título.
+- **Roja**: no hay coincidencia válida o fue descartada; no se publica. Incluye
+  coincidencias que solo aparecen en el cierre corporativo/Diversidad e
+  Inclusión, el pronombre inglés `it` y los títulos vetados para alertas junior.
+
+Reglas deterministas implementadas:
+
+- La heurística base en Go asigna `high`/`normal` a frases de varias palabras,
+  `low`/`context_required` a términos de hasta 3 caracteres o al catálogo de
+  términos genéricos (`internal/data/relevance_cues.json`), y `medium`/`normal`
+  al resto. El perfilador puede ajustar peso (`low`/`medium`/`high`) y política
+  (`normal`/`context_required`/`title_only`) por servidor.
+- Los alias multipalabra del título exigen que **todas** sus palabras aparezcan
+  (ya no se acepta un solapamiento parcial de 50 %); por ejemplo
+  `"software engineer"` no coincide con un título que solo dice `"engineer"`.
+- La detección de cierres corporativos/D&I usa
+  `internal/data/relevance_cues.json` y descarta coincidencias aisladas en
+  párrafos de cierre. Las menciones negadas en la descripción
+  (`internal/data/negation_cues.json`) se ignoran y `it` se protege contra
+  falsos positivos como pronombre en texto en inglés.
+- `/alert-role` con un perfil junior (por nombre del rol o porque todas sus
+  keywords son junior como `junior`, `jr`, `trainee`, `sin experiencia`,
+  `primer empleo` o `titulado`) aplica un veto de seniority en el título
+  (`senior`, `sr`, `staff`, `principal`, `lead`, `jefe/a`, `gerente`,
+  `manager`, `director/a`, `arquitecto/a`, `coordinador/a`, `subgerente`,
+  `head`; `semi senior`/`semi sr` quedan exceptuados). Esas frases multipalabra
+  también se buscan en la descripción respetando las negaciones. El catálogo
+  editable es `internal/data/seniority_cues.json`.
+
+### Notas en `/list-keywords`
+
+- Si existe un perfil asentado (`llm_ready` o `heuristic`) que coincide con el
+  hash de las keywords actuales, la respuesta muestra arriba
+  `**Perfil detectado:** <resumen>`.
+- Cada keyword aparece como `• \`keyword\` — *nota*` con su peso en español
+  (`alta`, `media` o `baja`). Si la política no es `normal`, se agrega al lado:
+  `requiere contexto` o `solo en el título`. Ejemplos: `desarrollo` — *baja ·
+  requiere contexto*, `it` — *baja · requiere contexto*; `normal` no agrega
+  texto.
+- Mientras la evaluación detallada con LLM esté en cola se muestra
+  `⏳ _Evaluación detallada pendiente…_`.
+- El contenido se pagina con botones si supera los 2000 caracteres de Discord y
+  no realiza llamadas LLM.
+
+Al agregar o quitar keywords con `/add-keyword` o `/remove-keyword`, el cambio
+real marca el perfil como pendiente en SQLite de forma local e inmediata (nunca
+bloquea el comando ni llama al LLM). El perfilador agrupa ediciones rápidas con
+un debounce de 90 s por defecto, evalúa hasta 3 servidores pendientes por ciclo
+del monitor y guarda el resultado en caché:
+
+- Caché global por término normalizado en `keyword_term_scores`: si varios
+  servidores usan `backend`, se evalúa una sola vez. Solo los términos nuevos se
+  envían como `new_terms`; los ya cacheados van como contexto.
+- Caché por hash de keywords ordenadas + versión de perfil: volver a la misma
+  lista cuesta 0 llamadas.
+- Límite global diario de llamadas exitosas (`KEYWORD_PROFILE_DAILY_BUDGET`,
+  defecto 20), límite por servidor en ventana móvil de 1 hora
+  (`KEYWORD_PROFILE_GUILD_HOURLY_LIMIT`, defecto 5).
+- Cola persistente `pending`/`failed`: al agotarse el presupuesto diario o la
+  cuota del proveedor, el perfil se reprograma para el siguiente inicio de día
+  UTC y se retoma automáticamente; al arrancar se encolan servidores sin perfil
+  o con keywords desactualizadas (backfill escalonado).
+- Ante respuesta inválida o LLM no disponible cae a la heurística local; ante
+  un fallo transitorio conserva la base heurística y reintenta tras el debounce.
+
+Variables de entorno (vacías o ausentes usan el valor por defecto; un valor
+inválido impide arrancar):
+
+| Variable | Defecto | Descripción |
+|---|---|---|
+| `KEYWORD_PROFILE_DAILY_BUDGET` | `20` | Llamadas LLM exitosas por día UTC para perfiles de keywords. |
+| `KEYWORD_PROFILE_DEBOUNCE_SECONDS` | `90` | Segundos de agrupación por servidor antes de evaluar con LLM (entero positivo). |
+| `KEYWORD_PROFILE_GUILD_HOURLY_LIMIT` | `5` | Llamadas LLM por servidor en una hora móvil. |
+
+### Juez de relevancia de la zona gris
+
+Solo evalúa las ofertas de servidor que quedaron en zona gris; no interviene en
+las alertas por rol. Las ofertas dudosas de cada envío por servidor se agrupan
+en una sola evaluación por lote (hasta `RELEVANCE_JUDGE_MAX_BATCH`, defecto 10,
+ofertas únicas sin caché por llamada LLM). El prompt incluye el resumen del
+servidor, las keywords con su nota y, por oferta, título, empresa y un extracto
+compacto de hasta ~700 caracteres centrado en la coincidencia.
+
+- La caché SQLite se indexa por hash del contenido de la vacante (título,
+  empresa, ubicación y descripción normalizados, sin portal ni URL, para que
+  republicaciones compartan entrada) y hash de keywords. Las entradas se purgan
+  automáticamente a los 7 días junto con la limpieza periódica del monitor.
+- Hay un límite diario por servidor
+  (`RELEVANCE_JUDGE_DAILY_BUDGET`, defecto 300) y otro global compartido por
+  todos los servidores (`RELEVANCE_JUDGE_GLOBAL_DAILY_BUDGET`, defecto 300).
+  Ambos cuentan llamadas LLM exitosas, no ofertas; una llamada puede evaluar
+  hasta `RELEVANCE_JUDGE_MAX_BATCH` ofertas grises. Si se agota un límite, falla
+  el LLM o la respuesta JSON no es válida, se usan los veredictos en caché
+  disponibles y el resto cae a la política determinista (permitir por defecto).
+- Modos (`RELEVANCE_JUDGE_MODE`, vacío = `shadow`):
+  - `off`: no llama al juez; aplica la política determinista.
+  - `shadow`: evalúa y registra en logs `Shadow judge verdict` con
+    `relevant`, `confidence`, `reason`, `from_cache` y `provider`, sin alterar
+    el envío. Es el modo recomendado para medir precisión primero.
+  - `enforce`: publica las ofertas con `relevant=true`, descarta las
+    `relevant=false` y, si no hay veredicto (error, cuota agotada o sin LLM),
+    vuelve a la política determinista de permitir.
+
+| Variable | Defecto | Descripción |
+|---|---|---|
+| `RELEVANCE_JUDGE_MODE` | `shadow` | `off`, `shadow` o `enforce`; un valor inválido impide arrancar. |
+| `RELEVANCE_JUDGE_DAILY_BUDGET` | `300` | Llamadas LLM del juez por servidor y día UTC. |
+| `RELEVANCE_JUDGE_GLOBAL_DAILY_BUDGET` | `300` | Límite total de llamadas LLM del juez por día UTC entre todos los servidores. |
+| `RELEVANCE_JUDGE_MAX_BATCH` | `10` | Máximo de ofertas dudosas por llamada LLM. |
+
+### `LLM_CHAIN` y proveedores
+
+`LLM_CHAIN` es una lista de IDs separados por comas en orden de prioridad y
+fallback. Cada ID se configura con `LLM_<ID>_KIND`, `LLM_<ID>_MODEL`,
+`LLM_<ID>_API_KEY`, `LLM_<ID>_SUPPORTS_PDF` y, para proveedores compatibles con
+OpenAI, `LLM_<ID>_BASE_URL` (en Gemini es opcional y usa
+`https://generativelanguage.googleapis.com` por defecto). Tipos soportados:
+`openai_compat` (`/chat/completions` con Bearer) y `gemini`
+(`generateContent` con `x-goog-api-key` en header, nunca en la URL). La clave
+nunca se imprime en logs ni errores.
+
+`LLM_<ID>_THINKING` es opcional y acepta `true` o `false`. Si falta o queda
+vacía, no se envía ningún parámetro de thinking. Actualmente se admite en
+proveedores `openai_compat` que soporten `chat_template_kwargs.enable_thinking`.
+
+- Si `LLM_CHAIN` está vacía o ausente, el bot arranca y funciona solo con
+  heurística; las entradas declaradas se validan al arrancar y un error de
+  configuración impide iniciar.
+- Cada proveedor tiene circuit breaker: tras 2 fallos reintentables
+  consecutivos (`429`, `408`, `5xx` o error de red) entra en cooldown de
+  1 min → 5 min → 15 min (respeta `Retry-After` con tope de 15 min); si el
+  error indica cuota diaria agotada (`RESOURCE_EXHAUSTED`/`quota`) queda
+  bloqueado hasta el siguiente inicio de día UTC. Las llamadas usan timeout de
+  20 s y límite de 2 MiB de respuesta.
+- `LLM_CV_CHAIN` se parsea con el mismo formato pero está reservado para el
+  futuro analizador de CV/modo premium; el arranque actual solo carga
+  `LLM_CHAIN`.
+- Los controles de presupuesto y el circuit breaker son compartidos por los
+  consumidores a través de `internal/llm/`.
+
+Ver `.env.example` para los placeholders sin secretos.
+
 ## Contribuir
 Los aportes son bienvenidos. Lee [CONTRIBUTING.md](CONTRIBUTING.md) para ver el flujo de ramas, cómo probar cambios y qué tipos de aportes buscamos.
 
@@ -195,7 +357,9 @@ Comandos:
   `backend, frontend, python`. `/remove-keyword` acepta el mismo formato.
   El matching ignora keywords negadas en la descripción, por ejemplo
   `No buscamos necesariamente un experto`; si después aparece `buscamos un
-  experto`, ese sí se considera un match.
+  experto`, ese sí se considera un match. Los cambios reales de keywords marcan
+  el perfil del servidor para actualizar sus notas sin bloquear el comando ni
+  llamar al LLM de forma sincrónica.
 - `/add-blacklist-company` y `/remove-blacklist-company`: ignora o reactiva
   empresas específicas, aceptando coincidencias parciales sin distinguir
   mayúsculas. `/remove-blacklist-company` sugiere las empresas guardadas en el
@@ -231,7 +395,10 @@ Comandos:
 - `/list-locations`: muestra las ubicaciones actuales, cómo se traducen en
   cada portal y los formatos aceptados.
 - `/list-keywords`: muestra la configuración actual, incluidas las ubicaciones,
-  los portales y su estado.
+  los portales y su estado. También muestra el **Perfil detectado**, la nota de
+  relevancia de cada keyword (`alta`/`media`/`baja` y política) y un aviso si la
+  evaluación detallada está pendiente; ver
+  [Relevancia de ofertas y LLM opcional](#relevancia-de-ofertas-y-llm-opcional).
 - `/status`: muestra latencia, portales (con su estado) y número de avisos
   enviados.
 
@@ -287,7 +454,10 @@ función y desaparecen al desactivarla:
   configurado deja de existir, la regla se marca automáticamente como no
   disponible y deja de enviar avisos hasta que se corrija. Ejemplos: `@junior`
   con `junior, jr, trainee` (por nivel) y `@GoDevs` con `go, golang, backend go`
-  (por tecnología/cargo).
+  (por tecnología/cargo). Las alertas de perfil junior rechazan títulos con
+  seniority contradictoria (por ejemplo `Senior`, `Staff`, `Jefe` o `Gerente`;
+  `Semi Senior` no se bloquea) y reconocen frases como `sin experiencia` o
+  `primer empleo` en la descripción.
 
 Con la Zona Experimental activada, el título de la tarjeta no es un enlace y la
 descripción termina solo en `…`: la URL de la oferta está dentro del botón
@@ -393,8 +563,9 @@ bot falla al iniciar indicando el problema.
 Cada servidor tiene sus propias ubicaciones, canal, keywords, portales e
 historial de vacantes notificadas. El bot consulta las ofertas publicadas
 durante las últimas 24 horas y evita reenviar la misma vacante del mismo
-portal. El historial de avisos se purga automáticamente después de 25 horas
-para no llenar la base de datos.
+portal. El historial de avisos se purga automáticamente después de 25 horas y
+la caché del juez de relevancia después de 7 días, para no llenar la base de
+datos.
 
 FirstJob es la excepción: el portal no publica fecha de publicación en el
 listado, en el detalle, en su API ni en feeds (no hay `datePublished`,
@@ -408,8 +579,11 @@ posterior, se envía de nuevo, porque puede ser el portal que más le interese a
 servidor.
 
 El filtro local prioriza coincidencias en el título, reconoce variantes como
-`backend`/`back-end` y `ingeniero de software`/`software engineer`, y usa la
-descripción como respaldo para términos técnicos.
+`backend`/`back-end` y `ingeniero de software`/`software engineer` (en alias
+multipalabra deben aparecer todas las palabras relevantes), y usa la
+descripción como respaldo para términos técnicos. El resultado se clasifica en
+zona `verde`, `gris` o `roja` según las reglas descritas en
+[Relevancia de ofertas y LLM opcional](#relevancia-de-ofertas-y-llm-opcional).
 
 La API guest de LinkedIn puede aplicar rate limits o modificar su HTML. En
 caso de `429`, el ciclo se omite y el worker continúa ejecutándose.

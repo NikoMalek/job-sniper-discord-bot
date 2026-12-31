@@ -23,6 +23,16 @@ var languageMap = map[string]lingua.Language{
 	"german":     lingua.German,
 }
 
+// languageCodes maps detector languages back to their configuration codes
+// for observability logs.
+var languageCodes = func() map[lingua.Language]string {
+	codes := make(map[lingua.Language]string, len(languageMap))
+	for code, language := range languageMap {
+		codes[language] = code
+	}
+	return codes
+}()
+
 var defaultDetector = lingua.NewLanguageDetectorBuilder().
 	FromLanguages(
 		lingua.Spanish,
@@ -44,14 +54,33 @@ func newLanguageFilter(detector Detector) *languageFilter {
 	return &languageFilter{detector: detector}
 }
 
+// LanguageOutcome describes the result of the language filter for a job.
+type LanguageOutcome struct {
+	// Matched reports whether the job passes the configured language filter.
+	Matched bool
+	// Detected is the language code (e.g. "spanish") that allowed the job.
+	// It is empty when the job passes because no fragment could be detected.
+	Detected string
+}
+
 // MatchesLanguage applies the title-first, fragment-second language rules.
 func (m *Matcher) MatchesLanguage(j job.Job, languages []string) bool {
 	return m.language.Matches(j, languages)
 }
 
+// EvaluateLanguage applies the same rules as MatchesLanguage and reports the
+// detected language that allowed the job, for delivery observability.
+func (m *Matcher) EvaluateLanguage(j job.Job, languages []string) LanguageOutcome {
+	return m.language.outcome(j, languages)
+}
+
 func (f *languageFilter) Matches(j job.Job, languages []string) bool {
+	return f.outcome(j, languages).Matched
+}
+
+func (f *languageFilter) outcome(j job.Job, languages []string) LanguageOutcome {
 	if len(languages) == 0 {
-		return true
+		return LanguageOutcome{Matched: true}
 	}
 	allowed := make(map[lingua.Language]struct{}, len(languages))
 	for _, language := range languages {
@@ -60,14 +89,14 @@ func (f *languageFilter) Matches(j job.Job, languages []string) bool {
 		}
 	}
 	if len(allowed) == 0 {
-		return true
+		return LanguageOutcome{Matched: true}
 	}
 
 	title := strings.TrimSpace(j.Title)
 	if utf8.RuneCountInString(title) >= 20 {
 		if detected, ok := f.detector.DetectLanguageOf(title); ok {
 			if _, ok := allowed[detected]; ok {
-				return true
+				return LanguageOutcome{Matched: true, Detected: languageCodes[detected]}
 			}
 		}
 	}
@@ -84,10 +113,10 @@ func (f *languageFilter) Matches(j job.Job, languages []string) bool {
 		}
 		detectedFragments++
 		if _, ok := allowed[detected]; ok {
-			return true
+			return LanguageOutcome{Matched: true, Detected: languageCodes[detected]}
 		}
 	}
-	return detectedFragments == 0
+	return LanguageOutcome{Matched: detectedFragments == 0}
 }
 
 func isSentencePunctuation(r rune) bool {

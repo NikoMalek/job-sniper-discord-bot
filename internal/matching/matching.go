@@ -12,13 +12,18 @@ import (
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/job"
 )
 
-// Matcher holds the embedded catalog data needed by keyword and blacklist
-// matching. Its maps are read-only after construction and safe to share.
+// Matcher holds the embedded catalog data needed by keyword, relevance,
+// blacklist and seniority matching. Its maps and slices are read-only after
+// construction and safe to share.
 type Matcher struct {
-	keywordAliases  map[string][]string
-	blacklistGroups [][]string
-	negation        *negationFilter
-	language        *languageFilter
+	keywordAliases      map[string][]string
+	blacklistGroups     [][]string
+	negation            *negationFilter
+	language            *languageFilter
+	genericKeywords     map[string]struct{}
+	boilerplateCues     []string
+	highSeniorityVetoes []string
+	juniorCues          []string
 }
 
 // New loads the embedded catalogs and builds a matcher with the shared
@@ -44,7 +49,35 @@ func NewWithCatalog(catalog *data.Catalog, detector Detector) *Matcher {
 	matcher.keywordAliases = catalog.KeywordAliases()
 	matcher.blacklistGroups = catalog.BlacklistKeywordAliasGroups()
 	matcher.negation = newNegationFilter(catalog.NegationCues())
+
+	seniority := catalog.SeniorityCues()
+	matcher.highSeniorityVetoes = normalizeUniqueList(seniority.HighSeniorityVetoes)
+	matcher.juniorCues = normalizeUniqueList(seniority.JuniorCues)
+
+	relevance := catalog.RelevanceCues()
+	matcher.genericKeywords = make(map[string]struct{}, len(relevance.GenericKeywords))
+	for _, keyword := range normalizeUniqueList(relevance.GenericKeywords) {
+		matcher.genericKeywords[keyword] = struct{}{}
+	}
+	matcher.boilerplateCues = normalizeUniqueList(relevance.BoilerplateCues)
 	return matcher
+}
+
+func normalizeUniqueList(values []string) []string {
+	result := make([]string, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		norm := Normalize(value)
+		if norm == "" {
+			continue
+		}
+		if _, ok := seen[norm]; ok {
+			continue
+		}
+		seen[norm] = struct{}{}
+		result = append(result, norm)
+	}
+	return result
 }
 
 // accentFolding approximates NFKD plus casefold for Latin characters without
@@ -114,57 +147,78 @@ func ContainsTerm(text, term string) bool {
 	return containsNormalizedTerm(normalizedText, normalizedTerm)
 }
 
-func containsNormalizedTerm(normalizedText, normalizedTerm string) bool {
+// findNormalizedTerm locates the first whole-word occurrence of term in
+// normalizedText, respecting the "semi senior" exception. It returns the
+// byte span of the match so callers can build context snippets.
+func findNormalizedTerm(normalizedText, normalizedTerm string) (int, int, bool) {
 	if normalizedTerm == "" {
-		return false
+		return 0, 0, false
 	}
 	for offset := 0; offset <= len(normalizedText)-len(normalizedTerm); {
 		index := strings.Index(normalizedText[offset:], normalizedTerm)
 		if index < 0 {
-			return false
+			return 0, 0, false
 		}
 		start := offset + index
 		end := start + len(normalizedTerm)
 		if !hasWordBefore(normalizedText, start) && !hasWordAfter(normalizedText, end) {
 			if !isBlockedSeniorMatch(normalizedText, normalizedTerm, start) {
-				return true
+				return start, end, true
 			}
 		}
 		offset = start + 1
 	}
-	return false
+	return 0, 0, false
 }
 
-func containsPositiveNormalizedTerm(
+func containsNormalizedTerm(normalizedText, normalizedTerm string) bool {
+	_, _, found := findNormalizedTerm(normalizedText, normalizedTerm)
+	return found
+}
+
+// findPositiveNormalizedTerm behaves like findNormalizedTerm but also
+// discards occurrences governed by a negation cue.
+func findPositiveNormalizedTerm(
 	normalizedText, normalizedTerm string, filter *negationFilter,
-) bool {
-	if normalizedTerm == "" {
-		return false
+) (int, int, bool) {
+	return findPositiveNormalizedTermInRange(normalizedText, normalizedTerm, 0, len(normalizedText), filter, nil)
+}
+
+func findPositiveNormalizedTermInRange(
+	normalizedText, normalizedTerm string,
+	rangeStart, rangeEnd int,
+	filter *negationFilter,
+	ignoredNegations map[string]struct{},
+) (int, int, bool) {
+	if normalizedTerm == "" || rangeEnd-rangeStart < len(normalizedTerm) {
+		return 0, 0, false
 	}
-	for offset := 0; offset <= len(normalizedText)-len(normalizedTerm); {
-		index := strings.Index(normalizedText[offset:], normalizedTerm)
+	for offset := rangeStart; offset <= rangeEnd-len(normalizedTerm); {
+		index := strings.Index(normalizedText[offset:rangeEnd], normalizedTerm)
 		if index < 0 {
-			return false
+			return 0, 0, false
 		}
 		start := offset + index
 		end := start + len(normalizedTerm)
 		if !hasWordBefore(normalizedText, start) && !hasWordAfter(normalizedText, end) &&
 			!isBlockedSeniorMatch(normalizedText, normalizedTerm, start) &&
-			!filter.negates(normalizedText, start) {
-			return true
+			!filter.negatesIgnoring(normalizedText, start, ignoredNegations) {
+			return start, end, true
 		}
 		offset = start + 1
 	}
-	return false
+	return 0, 0, false
 }
 
 func isBlockedSeniorMatch(normalizedText, normalizedTerm string, start int) bool {
-	if normalizedTerm != "senior" {
+	if normalizedTerm != "senior" && normalizedTerm != "sr" {
 		return false
 	}
-	prefix := normalizedText[:start]
-	prefix = strings.TrimRight(prefix, "- ")
-	return strings.HasSuffix(prefix, "semi")
+	prefix := strings.TrimRight(normalizedText[:start], "- ")
+	if !strings.HasSuffix(prefix, "semi") {
+		return false
+	}
+	return !hasWordBefore(prefix, len(prefix)-len("semi"))
 }
 
 // KeywordVariants returns the normalized keyword followed by its catalog aliases.
@@ -218,56 +272,132 @@ func isWordOrCombiningRune(r rune) bool {
 	return isWordRune(r) || unicode.Is(unicode.Mn, r)
 }
 
-// MatchesKeyword applies the title, overlap and description keyword rules.
+// MatchZone classifies how strongly a job matches the configured keywords.
+type MatchZone string
+
+const (
+	// ZoneGreen marks a confident match that should always be accepted.
+	ZoneGreen MatchZone = "green"
+	// ZoneGray marks an ambiguous match (e.g. a lone low-weight keyword in
+	// description or title) subject to GrayZoneAction or RelevanceJudge.
+	ZoneGray MatchZone = "gray"
+	// ZoneRed marks no match or a rejected match (boilerplate, English pronoun
+	// "it", or contradictory seniority for a junior role alert).
+	ZoneRed MatchZone = "red"
+)
+
+// MatchField identifies where a keyword match was found.
+type MatchField string
+
+const (
+	// FieldNone means no field produced a match.
+	FieldNone MatchField = ""
+	// FieldTitle means the keyword itself matched the job title.
+	FieldTitle MatchField = "title"
+	// FieldTitleAlias means a catalog alias matched the job title, either as
+	// a whole phrase or with all alias words present.
+	FieldTitleAlias MatchField = "title_alias"
+	// FieldDescription means a keyword matched the description.
+	FieldDescription MatchField = "description"
+)
+
+// MatchResult records why a keyword matched (or did not match) a job so
+// delivery logs can trace every publication back to its trigger.
+type MatchResult struct {
+	// Matched reports whether the keyword matched the job.
+	Matched bool
+	// Keyword is the configured keyword that matched (empty when nothing matched).
+	Keyword string
+	// Field is where the match was found.
+	Field MatchField
+	// Snippet is a short single-line context around the match. Alias-overlap
+	// matches show the normalized title; non-matches have an empty snippet.
+	Snippet string
+	// Zone classifies the match.
+	Zone MatchZone
+	// Reason is a short human-readable explanation for logs.
+	Reason string
+}
+
+// snippetMaxRunes bounds the context snippet stored in MatchResult.
+const snippetMaxRunes = 120
+
+// snippetAround extracts up to ~snippetMaxRunes runes centered on the match
+// span [start, end), collapsing whitespace so the snippet is a single line.
+func snippetAround(normalizedText string, start, end int) string {
+	half := snippetMaxRunes / 2
+	return singleLine(lastRunes(normalizedText[:start], half) +
+		normalizedText[start:end] +
+		firstRunes(normalizedText[end:], half))
+}
+
+// titleSnippet summarizes text that matched without a specific span (alias
+// overlap over title words), bounded to the snippet budget.
+func titleSnippet(normalizedText string) string {
+	return singleLine(firstRunes(normalizedText, snippetMaxRunes))
+}
+
+func singleLine(value string) string {
+	return strings.Join(strings.Fields(value), " ")
+}
+
+// lastRunes returns the trailing up-to-limit runes of value.
+func lastRunes(value string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	count := 0
+	for index := len(value); index > 0; {
+		_, size := utf8.DecodeLastRuneInString(value[:index])
+		count++
+		if count > limit {
+			return value[index:]
+		}
+		index -= size
+	}
+	return value
+}
+
+// firstRunes returns the leading up-to-limit runes of value.
+func firstRunes(value string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	count := 0
+	for index := 0; index < len(value); {
+		_, size := utf8.DecodeRuneInString(value[index:])
+		count++
+		if count > limit {
+			return value[:index]
+		}
+		index += size
+	}
+	return value
+}
+
+// EvaluateKeyword applies the strict title, alias and three-zone description
+// rules using the base Go heuristic rule for keyword.
+func (m *Matcher) EvaluateKeyword(j job.Job, keyword string) MatchResult {
+	return m.EvaluateKeywordsWithRules(j, []KeywordRule{m.DefaultKeywordRule(keyword)})
+}
+
+// EvaluateKeywords derives default Go heuristic rules for keywords and
+// evaluates them together with EvaluateKeywordsWithRules so corroboration
+// across multiple distinct keywords can promote matches to ZoneGreen.
+func (m *Matcher) EvaluateKeywords(j job.Job, keywords []string) MatchResult {
+	if len(keywords) == 0 {
+		return MatchResult{Zone: ZoneRed, Reason: "no keyword match"}
+	}
+	rules := make([]KeywordRule, 0, len(keywords))
+	for _, keyword := range keywords {
+		rules = append(rules, m.DefaultKeywordRule(keyword))
+	}
+	return m.EvaluateKeywordsWithRules(j, rules)
+}
+
+// MatchesKeyword reports whether EvaluateKeyword found a non-red match.
 func (m *Matcher) MatchesKeyword(j job.Job, keyword string) bool {
-	variants := m.KeywordVariants(keyword)
-	if len(variants) == 0 {
-		return false
-	}
-	normalizedTitle := Normalize(j.Title)
-
-	for _, variant := range variants {
-		if containsNormalizedTerm(normalizedTitle, variant) {
-			return true
-		}
-	}
-
-	normalizedDescription := ""
-	descriptionReady := false
-	titleWords := make(map[string]struct{})
-	for _, word := range strings.Fields(normalizedTitle) {
-		titleWords[word] = struct{}{}
-	}
-	for index, variant := range variants {
-		words := strings.Fields(variant)
-		if len(words) > 1 {
-			// Alias variants retain the historical partial-overlap rule so an
-			// English title still matches a Spanish keyword ("software engineer"
-			// for "ingeniero de software"). The requested phrase itself must
-			// appear as a whole, with no partial matches.
-			if index == 0 {
-				continue
-			}
-			overlap := 0
-			for _, word := range words {
-				if _, ok := titleWords[word]; ok {
-					overlap++
-				}
-			}
-			if float64(overlap)/float64(len(words)) >= 0.5 {
-				return true
-			}
-			continue
-		}
-		if !descriptionReady {
-			normalizedDescription = Normalize(truncateMatchRunes(j.Description, maxMatchDescriptionRunes))
-			descriptionReady = true
-		}
-		if containsPositiveNormalizedTerm(normalizedDescription, variant, m.negation) {
-			return true
-		}
-	}
-	return false
+	return m.EvaluateKeyword(j, keyword).Matched
 }
 
 // ExpandBlacklistKeywords removes normalized duplicates and optionally adds

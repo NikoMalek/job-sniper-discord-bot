@@ -13,7 +13,7 @@ filtra por servidor (ubicaciones, palabras clave, idiomas, listas negras y
 antigüedad) y las publica como embeds en un canal de Discord. Persistencia en
 SQLite. Memoria del diseño: ver [docs/arquitectura.md](docs/arquitectura.md).
 
-- Módulo: `github.com/NikoMalek/job-sniper-discord-bot` (`go.mod`, Go 1.27.4)
+- Módulo: `github.com/NikoMalek/job-sniper-discord-bot` (`go.mod`, Go 1.27.5)
 - Dependencias clave: `github.com/bwmarrin/discordgo` (fork fijado por pseudo-versión),
   `modernc.org/sqlite` (SQLite sin CGO), `github.com/PuerkitoBio/goquery`,
   `github.com/joho/godotenv`, `github.com/pemistahl/lingua-go`
@@ -38,7 +38,7 @@ SQLite. Memoria del diseño: ver [docs/arquitectura.md](docs/arquitectura.md).
 
 ## Entorno y Comandos
 
-Requisitos: Go 1.27 o superior (`go.mod` fija 1.27.4) o Docker. Sin secretos en el repo: copiar `.env.example` a `.env` y completar solo en local.
+Requisitos: Go 1.27 o superior (`go.mod` fija 1.27.5) o Docker. Sin secretos en el repo: copiar `.env.example` a `.env` y completar solo en local.
 
 ```bash
 go mod download

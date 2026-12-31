@@ -5,15 +5,73 @@ import (
 	"errors"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/data"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/job"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/locations"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/matching"
+	"github.com/NikoMalek/job-sniper-discord-bot/internal/profiler"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/scrapers"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/store"
 )
+
+type fakeKeywordProfiler struct {
+	mu         sync.Mutex
+	dirtyCalls []keywordDirtyCall
+	dirtyErr   error
+	view       profiler.KeywordProfileView
+	viewErr    error
+	viewCalls  int
+}
+
+type keywordDirtyCall struct {
+	guildID  int64
+	keywords []string
+}
+
+func (p *fakeKeywordProfiler) MarkDirty(
+	_ context.Context, guildID int64, keywords []string,
+) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.dirtyErr != nil {
+		return p.dirtyErr
+	}
+	p.dirtyCalls = append(p.dirtyCalls, keywordDirtyCall{
+		guildID:  guildID,
+		keywords: append([]string(nil), keywords...),
+	})
+	return nil
+}
+
+func (p *fakeKeywordProfiler) ProfileView(
+	_ context.Context, _ int64, _ []string,
+) (profiler.KeywordProfileView, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.viewCalls++
+	if p.viewErr != nil {
+		return profiler.KeywordProfileView{}, p.viewErr
+	}
+	return p.view, nil
+}
+
+func (p *fakeKeywordProfiler) markDirtyCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.dirtyCalls)
+}
+
+func (p *fakeKeywordProfiler) lastDirtyCall() (keywordDirtyCall, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.dirtyCalls) == 0 {
+		return keywordDirtyCall{}, false
+	}
+	return p.dirtyCalls[len(p.dirtyCalls)-1], true
+}
 
 type fakeStore struct {
 	config           store.GuildMonitorConfig

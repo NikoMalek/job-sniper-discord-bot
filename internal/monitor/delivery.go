@@ -6,9 +6,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/dedupe"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/job"
+	"github.com/NikoMalek/job-sniper-discord-bot/internal/judge"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/matching"
 	"github.com/NikoMalek/job-sniper-discord-bot/internal/store"
 )
@@ -21,6 +23,8 @@ type deliveryCounters struct {
 	alreadySeen           int
 	languageSkips         int
 	keywordSkips          int
+	grayZoneAllowed       int
+	grayZoneSkips         int
 	blacklistSkips        int
 	blacklistKeywordSkips int
 	blacklistOriginSkips  int
@@ -108,6 +112,19 @@ func (m *Monitor) flushGuild(
 	return m.deliver(ctx, config, pending)
 }
 
+type preparedGroup struct {
+	group        []job.Job
+	label        string
+	match        matching.MatchResult
+	languageNote string
+	gray         bool
+	deliver      bool
+}
+
+func jobVerdictKey(source, jobID string) string {
+	return source + "\x00" + jobID
+}
+
 func (m *Monitor) deliver(
 	ctx context.Context, config store.GuildMonitorConfig, pending []job.Job,
 ) error {
@@ -151,7 +168,10 @@ func (m *Monitor) deliver(
 	var counters deliveryCounters
 	sentBySource := make(map[string]int)
 	sentOrder := make([]string, 0)
+	rules, summary := m.keywordRulesAndSummary(ctx, config)
 
+	plans := make([]*preparedGroup, 0, len(groups))
+	grayPlans := make([]*preparedGroup, 0)
 	for _, group := range groups {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -207,14 +227,86 @@ func (m *Monitor) deliver(
 			))
 			continue
 		}
-		if !anyMatchesKeyword(m.matcher, allowed, config.Keywords) {
+		languageNote := ""
+		if len(config.Languages) > 0 {
+			languageNote = groupLanguageDetected(m.matcher, allowed, config.Languages)
+			m.log.Debug(fmt.Sprintf(
+				"Guild %d job group [%s] (%s) passed language filter (languages=%s detected=%s)",
+				config.GuildID, label, repr(allowed[0].Title),
+				strings.Join(config.Languages, ","), languageNote,
+			))
+		}
+		groupMatch := bestKeywordMatch(m.matcher, allowed, config.Keywords, rules)
+		switch groupMatch.Zone {
+		case matching.ZoneGreen:
+			plans = append(plans, &preparedGroup{
+				group:        allowed,
+				label:        label,
+				match:        groupMatch,
+				languageNote: languageNote,
+				deliver:      true,
+			})
+		case matching.ZoneGray:
+			plan := &preparedGroup{
+				group:        allowed,
+				label:        label,
+				match:        groupMatch,
+				languageNote: languageNote,
+				gray:         true,
+			}
+			plans = append(plans, plan)
+			grayPlans = append(grayPlans, plan)
+		default:
 			counters.keywordSkips += len(allowed)
 			m.log.Info(fmt.Sprintf(
-				"Skipping non-matching job group [%s] (%s) for guild %d",
-				label, repr(allowed[0].Title), config.GuildID,
+				"Skipping non-matching job group [%s] (%s) for guild %d reason=%s",
+				label, repr(allowed[0].Title), config.GuildID, repr(groupMatch.Reason),
 			))
+		}
+	}
+
+	// Evaluate every gray-zone group of this flush once so the judge can batch
+	// them into as few LLM requests as possible.
+	verdictsByKey := make(map[string]judge.Verdict)
+	if m.judgeMode != judge.ModeOff && len(grayPlans) > 0 && m.judge != nil {
+		judgeRules := rules
+		if len(judgeRules) == 0 {
+			judgeRules = defaultJudgeRules(m.matcher, config.Keywords)
+		}
+		candidates := make([]judge.GrayJob, 0, len(grayPlans))
+		for _, plan := range grayPlans {
+			candidates = append(candidates, judge.GrayJob{
+				Job:   plan.group[0],
+				Match: plan.match,
+			})
+		}
+		verdicts, judgeErr := m.judge.EvaluateGrayBatch(
+			ctx, config.GuildID, summary, judgeRules, candidates,
+		)
+		if judgeErr != nil {
+			m.log.Warn(fmt.Sprintf(
+				"Relevance judge failed for guild %d; falling back to deterministic gray-zone policy: %v",
+				config.GuildID, judgeErr,
+			))
+		}
+		for _, verdict := range verdicts {
+			verdictsByKey[jobVerdictKey(verdict.Source, verdict.JobID)] = verdict
+		}
+	}
+	for _, plan := range grayPlans {
+		plan.deliver = m.decideGrayZone(&counters, config.GuildID, plan, verdictsByKey)
+	}
+
+	for _, plan := range plans {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !plan.deliver {
 			continue
 		}
+		allowed := plan.group
+		groupMatch := plan.match
+		languageNote := plan.languageNote
 
 		roleTargets, err := m.roleDeliveries(
 			ctx, config.GuildID, roleAlerts, roleChannel, normalChannelID, allowed,
@@ -259,9 +351,9 @@ func (m *Monitor) deliver(
 					sentBySource[record.Source]++
 				}
 				m.log.Info(fmt.Sprintf(
-					"Sent job group [%s] (%s) at %s to guild %d",
+					"Sent job group [%s] (%s) at %s to guild %d %s",
 					groupLabel(fresh), repr(fresh[0].Title), repr(fresh[0].Company),
-					config.GuildID,
+					config.GuildID, deliveryDetails(groupMatch, languageNote),
 				))
 				if err := m.sleeper.Sleep(ctx, m.sendPause); err != nil {
 					return fmt.Errorf("pause after send: %w", err)
@@ -295,9 +387,13 @@ func (m *Monitor) deliver(
 				continue
 			}
 			counters.roleAlertsSent += len(target.roleIDs)
+			roleDetails := formatRoleMatches(target)
+			if languageNote != "" {
+				roleDetails += " language=" + languageNote
+			}
 			m.log.Info(fmt.Sprintf(
-				"Sent role alert for roles %s to guild %d at %s",
-				formatRoleIDs(target.roleIDs), config.GuildID, target.channelID,
+				"Sent role alert for roles %s to guild %d at %s %s",
+				formatRoleIDs(target.roleIDs), config.GuildID, target.channelID, roleDetails,
 			))
 			if err := m.sleeper.Sleep(ctx, m.sendPause); err != nil {
 				return fmt.Errorf("pause after role alert: %w", err)
@@ -308,28 +404,122 @@ func (m *Monitor) deliver(
 	m.log.Info(fmt.Sprintf(
 		"Guild %d flush finished: portals=%s sent_by_source=%s unique=%d "+
 			"sent_messages=%d sent_variants=%d duplicate_groups=%d grouped_jobs=%d "+
-			"already_seen=%d language_skips=%d keyword_skips=%d blacklist_skips=%d "+
+			"already_seen=%d language_skips=%d keyword_skips=%d gray_zone_allowed=%d "+
+			"gray_zone_skips=%d blacklist_skips=%d "+
 			"blacklist_keyword_skips=%d blacklist_origin_skips=%d send_failures=%d "+
 			"role_alerts_sent=%d role_alerts_failed=%d",
 		config.GuildID, joinCounts(scrapedBySource, sourceOrder),
 		joinCounts(sentBySource, sentOrder), len(unique),
 		counters.sentMessages, counters.sentVariants, counters.duplicateGroups,
 		counters.groupedJobs, counters.alreadySeen, counters.languageSkips,
-		counters.keywordSkips, counters.blacklistSkips, counters.blacklistKeywordSkips,
+		counters.keywordSkips, counters.grayZoneAllowed, counters.grayZoneSkips,
+		counters.blacklistSkips, counters.blacklistKeywordSkips,
 		counters.blacklistOriginSkips, counters.sendFailures,
 		counters.roleAlertsSent, counters.roleAlertsFailed,
 	))
 	return nil
 }
 
+// decideGrayZone applies the configured relevance judge mode to one gray-zone
+// group and records the decision counters/logs.
+func (m *Monitor) decideGrayZone(
+	counters *deliveryCounters,
+	guildID int64,
+	plan *preparedGroup,
+	verdicts map[string]judge.Verdict,
+) bool {
+	record := plan.group[0]
+	verdict, hasVerdict := verdicts[jobVerdictKey(record.Source, record.ID)]
+	if m.judgeMode == judge.ModeShadow && hasVerdict {
+		m.log.Info(fmt.Sprintf(
+			"Shadow judge verdict for job group [%s] (%s) for guild %d job=%s:%s "+
+				"relevant=%t confidence=%.2f reason=%s from_cache=%t provider=%s",
+			plan.label, repr(record.Title), guildID, record.Source, record.ID,
+			verdict.Relevant, verdict.Confidence,
+			repr(truncateLogRunes(verdict.Reason, maxLogSnippetRunes)),
+			verdict.FromCache, repr(verdict.Provider),
+		))
+	}
+	if m.judgeMode == judge.ModeEnforce && hasVerdict {
+		judgeDetails := fmt.Sprintf(
+			"judge_relevant=%t judge_confidence=%.2f judge_reason=%s judge_from_cache=%t judge_provider=%s",
+			verdict.Relevant, verdict.Confidence,
+			repr(truncateLogRunes(verdict.Reason, maxLogSnippetRunes)),
+			verdict.FromCache, repr(verdict.Provider),
+		)
+		if verdict.Relevant {
+			counters.grayZoneAllowed += len(plan.group)
+			m.log.Info(fmt.Sprintf(
+				"Allowing gray-zone job group [%s] (%s) for guild %d %s reason=%s %s",
+				plan.label, repr(record.Title), guildID, formatMatchFields(plan.match),
+				repr(plan.match.Reason), judgeDetails,
+			))
+			return true
+		}
+		counters.grayZoneSkips += len(plan.group)
+		m.log.Info(fmt.Sprintf(
+			"Skipping gray-zone job group [%s] (%s) for guild %d %s reason=%s %s",
+			plan.label, repr(record.Title), guildID, formatMatchFields(plan.match),
+			repr(plan.match.Reason), judgeDetails,
+		))
+		return false
+	}
+	if m.grayZoneAction == GrayZoneSkip {
+		counters.grayZoneSkips += len(plan.group)
+		m.log.Info(fmt.Sprintf(
+			"Skipping gray-zone job group [%s] (%s) for guild %d %s reason=%s",
+			plan.label, repr(record.Title), guildID, formatMatchFields(plan.match),
+			repr(plan.match.Reason),
+		))
+		return false
+	}
+	counters.grayZoneAllowed += len(plan.group)
+	m.log.Info(fmt.Sprintf(
+		"Allowing gray-zone job group [%s] (%s) for guild %d %s reason=%s",
+		plan.label, repr(record.Title), guildID, formatMatchFields(plan.match),
+		repr(plan.match.Reason),
+	))
+	return true
+}
+
+// keywordRulesAndSummary resolves the profiler rules and summary for a guild.
+// Without a profiler (or without keywords) it returns nil rules and an empty
+// summary so the matcher falls back to its default Go heuristic rules.
+func (m *Monitor) keywordRulesAndSummary(
+	ctx context.Context, config store.GuildMonitorConfig,
+) ([]matching.KeywordRule, string) {
+	if m.profiler == nil || len(config.Keywords) == 0 {
+		return nil, ""
+	}
+	rules, summary := m.profiler.BuildRules(ctx, config.GuildID, config.Keywords)
+	return rules, summary
+}
+
+// defaultJudgeRules derives base Go heuristic rules for the judge prompt when
+// no profiler rules are available.
+func defaultJudgeRules(
+	matcher *matching.Matcher, keywords []string,
+) []matching.KeywordRule {
+	rules := make([]matching.KeywordRule, 0, len(keywords))
+	for _, keyword := range keywords {
+		if strings.TrimSpace(keyword) == "" {
+			continue
+		}
+		rules = append(rules, matcher.DefaultKeywordRule(keyword))
+	}
+	return rules
+}
+
 type roleDelivery struct {
 	roleID    int64
 	channelID string
+	match     matching.MatchResult
 }
 
 type roleDeliveryGroup struct {
 	channelID string
 	roleIDs   []int64
+	matches   []matching.MatchResult
 }
 
 func groupRoleTargets(targets []roleDelivery) []roleDeliveryGroup {
@@ -345,10 +535,12 @@ func groupRoleTargets(targets []roleDelivery) []roleDeliveryGroup {
 			groups = append(groups, roleDeliveryGroup{
 				channelID: target.channelID,
 				roleIDs:   []int64{target.roleID},
+				matches:   []matching.MatchResult{target.match},
 			})
 			continue
 		}
 		groups[index].roleIDs = append(groups[index].roleIDs, target.roleID)
+		groups[index].matches = append(groups[index].matches, target.match)
 	}
 	return groups
 }
@@ -389,6 +581,23 @@ func (m *Monitor) roleAlertContext(
 		return alerts, nil
 	}
 	return alerts, dedicated
+}
+
+type roleNameResolver interface {
+	RoleName(ctx context.Context, guildID, roleID int64) (string, error)
+}
+
+func (m *Monitor) roleName(ctx context.Context, guildID, roleID int64) string {
+	if resolver, ok := m.roles.(roleNameResolver); ok {
+		name, err := resolver.RoleName(ctx, guildID, roleID)
+		if err == nil {
+			return name
+		}
+		m.log.Warn(fmt.Sprintf(
+			"Could not resolve name for role %d in guild %d: %v", roleID, guildID, err,
+		))
+	}
+	return ""
 }
 
 func (m *Monitor) roleDeliveries(
@@ -432,7 +641,27 @@ func (m *Monitor) roleDeliveries(
 				continue
 			}
 		}
-		if !anyMatchesKeyword(m.matcher, jobs, alert.Keywords) {
+		roleName := m.roleName(ctx, guildID, alert.RoleID)
+		match := bestRoleAlertMatch(m.matcher, jobs, alert.Keywords, roleName)
+		switch match.Zone {
+		case matching.ZoneGreen:
+		case matching.ZoneGray:
+			if m.grayZoneAction == GrayZoneSkip {
+				m.log.Debug(fmt.Sprintf(
+					"Skipping gray-zone role alert for role %d in guild %d %s reason=%s",
+					alert.RoleID, guildID, formatMatchFields(match), repr(match.Reason),
+				))
+				continue
+			}
+			m.log.Debug(fmt.Sprintf(
+				"Allowing gray-zone role alert for role %d in guild %d %s reason=%s",
+				alert.RoleID, guildID, formatMatchFields(match), repr(match.Reason),
+			))
+		default:
+			m.log.Debug(fmt.Sprintf(
+				"Skipping role alert for role %d in guild %d reason=%s",
+				alert.RoleID, guildID, repr(match.Reason),
+			))
 			continue
 		}
 
@@ -458,7 +687,11 @@ func (m *Monitor) roleDeliveries(
 		if channelID == "" {
 			continue
 		}
-		targets = append(targets, roleDelivery{roleID: alert.RoleID, channelID: channelID})
+		targets = append(targets, roleDelivery{
+			roleID:    alert.RoleID,
+			channelID: channelID,
+			match:     match,
+		})
 	}
 	return targets, nil
 }
@@ -505,17 +738,150 @@ func anyMatchesLanguage(
 	return false
 }
 
-func anyMatchesKeyword(
-	matcher *matching.Matcher, jobs []job.Job, keywords []string,
-) bool {
+func zoneRank(zone matching.MatchZone) int {
+	switch zone {
+	case matching.ZoneGreen:
+		return 2
+	case matching.ZoneGray:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// bestKeywordMatch evaluates every job in the group and returns the strongest
+// match by zone (ZoneGreen > ZoneGray > ZoneRed), preserving first-seen order
+// within the same zone. When rules are supplied (from the keyword profiler)
+// they replace the matcher's default heuristic rules.
+func bestKeywordMatch(
+	matcher *matching.Matcher, jobs []job.Job, keywords []string, rules []matching.KeywordRule,
+) matching.MatchResult {
+	best := matching.MatchResult{Zone: matching.ZoneRed, Reason: "no keyword match"}
+	hasResult := false
 	for _, record := range jobs {
-		for _, keyword := range keywords {
-			if matcher.MatchesKeyword(record, keyword) {
-				return true
-			}
+		result := evaluateKeywordMatch(matcher, record, keywords, rules)
+		if result.Zone == matching.ZoneGreen {
+			return result
+		}
+		if !hasResult || zoneRank(result.Zone) > zoneRank(best.Zone) {
+			best = result
+			hasResult = true
 		}
 	}
-	return false
+	return best
+}
+
+// evaluateKeywordMatch evaluates one job with the profiler rules when
+// available, falling back to the matcher's default heuristic keywords.
+func evaluateKeywordMatch(
+	matcher *matching.Matcher, record job.Job, keywords []string, rules []matching.KeywordRule,
+) matching.MatchResult {
+	if len(rules) > 0 {
+		return matcher.EvaluateKeywordsWithRules(record, rules)
+	}
+	return matcher.EvaluateKeywords(record, keywords)
+}
+
+// bestRoleAlertMatch evaluates a role alert across the group and returns the
+// strongest match by zone (ZoneGreen > ZoneGray > ZoneRed).
+func bestRoleAlertMatch(
+	matcher *matching.Matcher, jobs []job.Job, alertKeywords []string, roleName string,
+) matching.MatchResult {
+	best := matching.MatchResult{Zone: matching.ZoneRed, Reason: "no role alert match"}
+	hasResult := false
+	for _, record := range jobs {
+		result := matcher.EvaluateRoleAlert(record, alertKeywords, roleName)
+		if result.Zone == matching.ZoneGreen {
+			return result
+		}
+		if !hasResult || zoneRank(result.Zone) > zoneRank(best.Zone) {
+			best = result
+			hasResult = true
+		}
+	}
+	return best
+}
+
+// maxLogSnippetRunes is a second truncation layer for snippets written to
+// logs, in case MatchResult ever carries a longer snippet than the matcher
+// budget.
+const maxLogSnippetRunes = 160
+
+// formatMatchFields renders the match observability fields appended to
+// delivery log lines.
+func formatMatchFields(match matching.MatchResult) string {
+	if !match.Matched {
+		return ""
+	}
+	return fmt.Sprintf(
+		"match_keyword=%s match_field=%s match_zone=%s match_snippet=%s",
+		repr(match.Keyword), match.Field, match.Zone,
+		repr(truncateLogRunes(match.Snippet, maxLogSnippetRunes)),
+	)
+}
+
+// formatRoleMatches renders the match of every role in a delivery group so
+// role alert sends stay traceable.
+func formatRoleMatches(target roleDeliveryGroup) string {
+	parts := make([]string, 0, len(target.roleIDs))
+	for index, roleID := range target.roleIDs {
+		var match matching.MatchResult
+		if index < len(target.matches) {
+			match = target.matches[index]
+		}
+		details := formatMatchFields(match)
+		if details == "" {
+			details = "no match recorded"
+		}
+		parts = append(parts, fmt.Sprintf("role %d: %s", roleID, details))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// deliveryDetails joins match fields and the detected language into the
+// observability suffix of a delivery log line.
+func deliveryDetails(match matching.MatchResult, languageNote string) string {
+	details := formatMatchFields(match)
+	if languageNote != "" {
+		if details != "" {
+			details += " "
+		}
+		details += "language=" + languageNote
+	}
+	return details
+}
+
+// groupLanguageDetected reports the language that allowed the group to pass
+// the language filter. It returns "undetectable" when the filter allowed the
+// group because no fragment could be detected.
+func groupLanguageDetected(
+	matcher *matching.Matcher, jobs []job.Job, languages []string,
+) string {
+	for _, record := range jobs {
+		outcome := matcher.EvaluateLanguage(record, languages)
+		if outcome.Matched {
+			if outcome.Detected == "" {
+				return "undetectable"
+			}
+			return outcome.Detected
+		}
+	}
+	return ""
+}
+
+// truncateLogRunes bounds a value to at most limit runes on rune boundaries.
+func truncateLogRunes(value string, limit int) string {
+	if limit <= 0 || utf8.RuneCountInString(value) <= limit {
+		return value
+	}
+	count := 0
+	for index := range value {
+		count++
+		if count > limit {
+			return value[:index]
+		}
+	}
+	return value
 }
 
 func joinCounts(counts map[string]int, order []string) string {
