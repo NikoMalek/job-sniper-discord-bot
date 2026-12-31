@@ -81,8 +81,8 @@ func TestRegressionAFCChileMainGreenJuniorRed(t *testing.T) {
 	}
 
 	mainRes := matcher.EvaluateKeywords(afc, []string{"desarrollo", "ti", "backend", "software"})
-	if !mainRes.Matched || mainRes.Zone != ZoneGreen {
-		t.Fatalf("AFC Chile #pegas = %#v, want ZoneGreen", mainRes)
+	if !mainRes.Matched || mainRes.Zone != ZoneGray {
+		t.Fatalf("AFC Chile #pegas = %#v, want ZoneGray", mainRes)
 	}
 
 	juniorKeywords := []string{"junior", "jr", "trainee", "titulado", "egresado"}
@@ -267,11 +267,11 @@ func TestDefaultKeywordRuleAndThreeZoneEvaluation(t *testing.T) {
 		t.Fatalf("duplicate generic keywords = %#v, want ZoneGray", res)
 	}
 
-	// Two distinct low-weight keywords outside boilerplate -> ZoneGreen.
+	// Two distinct low/context-required keywords stay gray for judge evaluation.
 	twoLow := makeJob("Analista", "Apoyo en proyectos de desarrollo y qa.")
 	res = matcher.EvaluateKeywords(twoLow, []string{"desarrollo", "qa"})
-	if !res.Matched || res.Zone != ZoneGreen {
-		t.Fatalf("two distinct low keywords = %#v, want ZoneGreen", res)
+	if !res.Matched || res.Zone != ZoneGray {
+		t.Fatalf("two distinct low keywords = %#v, want ZoneGray", res)
 	}
 
 	// Explicit PolicyTitleOnly blocks description matches.
@@ -302,6 +302,60 @@ func TestDefaultKeywordRuleAndThreeZoneEvaluation(t *testing.T) {
 	res = matcher.EvaluateKeywords(techValoramos, []string{"python"})
 	if !res.Matched || res.Zone != ZoneGreen {
 		t.Fatalf("technical valoramos = %#v, want ZoneGreen", res)
+	}
+}
+
+func TestLowOrContextRequiredPairsStayGray(t *testing.T) {
+	matcher := newTestMatcher(t)
+	tests := []struct {
+		name  string
+		job   job.Job
+		rules []KeywordRule
+	}{
+		{
+			name: "ingeniero and desarrollo",
+			job:  makeJob("Ingeniero Mecánico", "Equipo de desarrollo de sistemas mecánicos."),
+			rules: []KeywordRule{
+				{Keyword: "ingeniero", Weight: WeightLow, Policy: PolicyContextRequired},
+				{Keyword: "desarrollo", Weight: WeightLow, Policy: PolicyContextRequired},
+			},
+		},
+		{
+			name: "cloud and informatica",
+			job:  makeJob("Especialista", "Experiencia en cloud e informática."),
+			rules: []KeywordRule{
+				{Keyword: "cloud", Weight: WeightMedium, Policy: PolicyContextRequired},
+				{Keyword: "informatica", Weight: WeightLow, Policy: PolicyContextRequired},
+			},
+		},
+		{
+			name: "it and ti title only",
+			job:  makeJob("Soporte IT y TI", "Atención de usuarios."),
+			rules: []KeywordRule{
+				{Keyword: "it", Weight: WeightLow, Policy: PolicyTitleOnly},
+				{Keyword: "ti", Weight: WeightLow, Policy: PolicyTitleOnly},
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			res := matcher.EvaluateKeywordsWithRules(test.job, test.rules)
+			if !res.Matched || res.Zone != ZoneGray {
+				t.Fatalf("EvaluateKeywordsWithRules() = %#v, want ZoneGray", res)
+			}
+		})
+	}
+
+	// A high/normal term still promotes to green when combined with low terms.
+	highPlusLow := matcher.EvaluateKeywordsWithRules(
+		makeJob("Desarrollador Backend", "Desarrollo de APIs."),
+		[]KeywordRule{
+			{Keyword: "backend", Weight: WeightHigh, Policy: PolicyNormal},
+			{Keyword: "desarrollo", Weight: WeightLow, Policy: PolicyContextRequired},
+		},
+	)
+	if !highPlusLow.Matched || highPlusLow.Zone != ZoneGreen || highPlusLow.Keyword != "backend" {
+		t.Fatalf("high + low = %#v, want ZoneGreen backend", highPlusLow)
 	}
 }
 
