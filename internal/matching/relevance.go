@@ -333,18 +333,13 @@ func (m *Matcher) evaluateRules(j job.Job, rules []KeywordRule, opts evalOptions
 			Reason:  bestGreen.reason,
 		}
 	}
-	if validCount >= 2 {
-		return MatchResult{
-			Matched: true,
-			Keyword: bestValid.rule.Keyword,
-			Field:   bestValid.field,
-			Snippet: bestValid.snippet,
-			Zone:    ZoneGreen,
-			Reason:  fmt.Sprintf("%s (%d distinct keywords matched)", bestValid.reason, validCount),
-		}
-	}
-
+	// Every valid match left here is low-weight or context-required. Even
+	// several generic terms are not enough to promote to green; keep them in
+	// the gray zone so the relevance judge can evaluate the context.
 	reason := "low-weight keyword alone in description"
+	if validCount > 1 {
+		reason = "low-weight keywords need context"
+	}
 	if bestValid.field == FieldTitle || bestValid.field == FieldTitleAlias {
 		reason = "ambiguous keyword in title needs context"
 	}
